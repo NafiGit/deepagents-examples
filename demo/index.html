@@ -111,6 +111,16 @@ textarea::placeholder{color:#77766f}
 .send:not(:disabled):active{transform:scale(.92)}
 .send svg{width:20px;height:20px}
 .fine{max-width:760px;margin:6px auto 0;text-align:center;color:#6f6e68;font-size:.72rem}
+.banner{max-width:760px;margin:0 auto 6px;padding:8px 14px;border:1px solid var(--line);border-radius:14px;
+  background:var(--gold-soft);color:var(--text);font-size:.8rem;line-height:1.4}
+.md h4{font-size:.92rem;margin:12px 0 6px;color:var(--gold)}
+.md ul,.md ol{margin:0 0 8px;padding-left:20px}
+.md li{margin:3px 0}
+.res{color:var(--muted);font-size:.78rem;white-space:pre-wrap;margin:2px 0 6px;max-height:120px;overflow:auto;
+  border-left:2px solid var(--line);padding-left:8px}
+.warn{color:#f0b37e;font-size:.85rem;margin-top:8px}
+.chip.live .dot{animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.45}}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes fade{from{opacity:0}to{opacity:1}}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -122,7 +132,7 @@ textarea::placeholder{color:#77766f}
 <div class="app">
   <header id="hdr">
     <div class="mark" aria-hidden="true"></div>
-    <div class="brand">Deep Agents demo<small>scripted model, real agent</small></div>
+    <div class="brand">Deep Agents demo<small id="sub">scripted model, real agent</small></div>
     <div class="spacer"></div>
     <button class="icon-btn" id="newchat" aria-label="New chat" hidden>New</button>
     <a class="icon-btn" href="https://github.com/NafiGit/deepagents-examples" target="_blank" rel="noopener">Code</a>
@@ -132,20 +142,21 @@ textarea::placeholder{color:#77766f}
       <section class="welcome" id="welcome">
         <div class="mark" aria-hidden="true" style="width:44px;height:44px;flex:0 0 44px"></div>
         <h1>Watch a <span>deep agent</span> research a question</h1>
-        <p>Pick a question. The agent plans with a todo list, sends a researcher and a critic subagent off in their own context, pauses for approval, then writes a sourced report. Every step shows up as it works.</p>
+        <p id="intro">Pick a question. The agent plans with a todo list, sends a researcher and a critic subagent off in their own context, pauses for approval, then writes a sourced report. Every step shows up as it works.</p>
         <div class="sugs" id="sugs"></div>
-        <div class="note">Runs LangChain's open-source <code>deepagents</code> with scripted models: the tools, files, subagents and approval pause are real, the model's choices are pre-written. From the <a href="https://blogllm.com/series/deep-agents" target="_blank" rel="noopener">Deep Agents series on BlogLLM</a>.</div>
+        <div class="note" id="note">Runs LangChain's open-source <code>deepagents</code> with scripted models: the tools, files, subagents and approval pause are real, the model's choices are pre-written. From the <a href="https://blogllm.com/series/deep-agents" target="_blank" rel="noopener">Deep Agents series on BlogLLM</a>.</div>
       </section>
     </div>
   </main>
   <footer>
+    <div class="banner" id="banner" hidden></div>
     <div class="composer">
       <textarea id="input" rows="1" placeholder="Ask about deep agents" aria-label="Message" enterkeyhint="send"></textarea>
       <button class="send" id="send" aria-label="Send" disabled>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
       </button>
     </div>
-    <div class="fine">Demo answers come from six saved doc summaries, not a live LLM.</div>
+    <div class="fine" id="fine">Demo answers come from six saved doc summaries, not a live LLM.</div>
   </footer>
 </div>
 <script>
@@ -173,8 +184,24 @@ function renderSugs(list, el){
     el.appendChild(b);
   });
 }
-fetch('/api/suggestions').then(r => r.json()).then(d => { suggestions = d.suggestions; renderSugs(suggestions, $('#sugs')); })
-  .catch(() => { suggestions = FALLBACK_SUGS; renderSugs(suggestions, $('#sugs')); });
+let mode = 'scripted', modelLabel = '';
+fetch('/api/config').then(r => r.json()).then(applyConfig)
+  .catch(() => { suggestions = FALLBACK_SUGS; renderSugs(suggestions, $('#sugs')); scriptedBanner(); });
+function scriptedBanner(){
+  const b = $('#banner'); b.hidden = false;
+  b.textContent = 'Scripted mode: no model key is set on the server yet, so the agent runs on pre-written moves. A real model and live web search switch on once a key is added.';
+}
+function applyConfig(d){
+  mode = d.mode; modelLabel = d.model; suggestions = d.suggestions; renderSugs(suggestions, $('#sugs'));
+  if (mode !== 'real') { scriptedBanner(); return; }
+  const L = d.limits || {};
+  $('#sub').textContent = 'real model: ' + d.model;
+  $('#intro').textContent = 'Ask anything. A real model plans with a todo list, sends a researcher subagent to search and read the live web, has a critic subagent check the draft, then writes a report with sources. Every step shows up as it happens.';
+  $('#note').innerHTML = `Built on LangChain's open-source <code>deepagents</code>. One run takes up to about ${Math.round((L.seconds||230)/60)} minutes, with at most ${L.searches||6} searches and ${L.fetches||6} page reads. ${L.runs_per_hour||5} runs per hour per visitor. From the <a href="https://blogllm.com/series/deep-agents" target="_blank" rel="noopener">Deep Agents series on BlogLLM</a>.`;
+  $('#fine').textContent = 'Real model and live web. Reports can still be wrong, so check the sources. Do not type anything private.';
+  input.placeholder = 'Ask a research question';
+  input.maxLength = (L.max_input || 400);
+}
 
 function toBottom(){ scroller.scrollTop = scroller.scrollHeight; }
 scroller.addEventListener('scroll', () => $('#hdr').classList.toggle('scrolled', scroller.scrollTop > 4));
@@ -190,12 +217,25 @@ $('#newchat').onclick = () => location.reload();
 
 function submit(){ const t = input.value.trim(); if (!t || busy) return; input.value = ''; autosize(); ask(t, null); }
 
+function inline(t){
+  return esc(t).replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,(m,a,u)=>`<a href="${u}" target="_blank" rel="noopener">${a}</a>`)
+    .replace(/(^|[\s(])(https?:\/\/[^\s)<]+)/g,(m,p,u)=>`${p}<a href="${u}" target="_blank" rel="noopener">${u.replace(/^https?:\/\//,'').split('/')[0]}</a>`);
+}
 function mdLite(t){
-  return String(t||'').trim().split('\n').map(l => {
-    if (l.startsWith('# ')) return `<h3>${esc(l.slice(2))}</h3>`;
-    const linked = esc(l).replace(/(https:\/\/[^\s)]+)/g, (m, u) => `<a href="${u}" target="_blank" rel="noopener">${u.replace(/^https:\/\//,'').split('/')[0]}</a>`);
-    return `<p>${linked}</p>`;
-  }).join('');
+  const out = []; let list = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  String(t||'').trim().split('\n').forEach(l => {
+    const s = l.trim();
+    if (!s) { close(); return; }
+    let m;
+    if (s.startsWith('# ')) { close(); out.push(`<h3>${inline(s.slice(2))}</h3>`); }
+    else if (/^#{2,4} /.test(s)) { close(); out.push(`<h4>${inline(s.replace(/^#+ /,''))}</h4>`); }
+    else if ((m = s.match(/^[-*] (.*)/))) { if (list !== 'ul') { close(); out.push('<ul>'); list = 'ul'; } out.push(`<li>${inline(m[1])}</li>`); }
+    else if ((m = s.match(/^\d+[.)] (.*)/))) { if (list !== 'ol') { close(); out.push('<ol>'); list = 'ol'; } out.push(`<li>${inline(m[1])}</li>`); }
+    else { close(); out.push(`<p>${inline(s)}</p>`); }
+  });
+  close(); return out.join('');
 }
 function chipEl(c){
   const letter = {todos:'T', subagent:'S', file:'F', approval:'OK', tool:'#'}[c.kind] || '#';
@@ -213,6 +253,7 @@ function chipEl(c){
 
 async function ask(text, scenario){
   if (busy) return;
+  if (mode === 'real') return askReal(text);
   busy = true; sendBtn.disabled = true;
   const w = $('#welcome'); if (w) w.remove();
   $('#newchat').hidden = false;
@@ -263,6 +304,122 @@ async function ask(text, scenario){
   const st = data.stats;
   rep.insertAdjacentHTML('beforeend', `<div class="stats">${st.model_calls} model calls, ${st.tool_calls} tool calls, ${st.subagents} subagents, ${st.approvals} approval pause, ${st.seconds}s on the server</div>`);
   rep.style.animation = 'rise .35s ease both';
+  body.appendChild(rep);
+  scroller.scrollTo({top: Math.max(0, u.offsetTop - 12), behavior: reduce ? 'auto' : 'smooth'});
+  busy = false; sendBtn.disabled = !input.value.trim();
+}
+
+function liveChip(kind, title, meta){
+  const letter = {todos:'T', subagent:'S', file:'F', approval:'OK', tool:'#'}[kind] || '#';
+  const d = document.createElement('div'); d.className = 'chip ' + kind;
+  d.innerHTML = `<button aria-expanded="false"><span class="dot">${letter}</span><span class="t"><span class="tt"></span><small class="mm"></small></span><span class="chev"></span></button><div class="panel"><div><div class="in"></div></div></div>`;
+  d.querySelector('.tt').textContent = title; d.querySelector('.mm').textContent = meta || '';
+  const b = d.querySelector('button');
+  b.onclick = () => { const o = d.classList.toggle('open'); b.setAttribute('aria-expanded', o); };
+  return d;
+}
+const AGENT_NAME = {research_lead:'research lead', researcher:'researcher', critic:'critic'};
+async function askReal(text){
+  busy = true; sendBtn.disabled = true;
+  const w = $('#welcome'); if (w) w.remove();
+  $('#newchat').hidden = false;
+  const u = document.createElement('div'); u.className = 'msg user'; u.innerHTML = `<div class="bubble">${esc(text)}</div>`;
+  thread.appendChild(u);
+  const bot = document.createElement('div'); bot.className = 'msg bot';
+  bot.innerHTML = `<div class="mark" aria-hidden="true"></div><div class="bot-body"><div class="work"><button class="work-head" aria-expanded="true" disabled><span class="spin"></span><span class="wt">Starting</span></button><div class="chips"></div></div></div>`;
+  thread.appendChild(bot); toBottom();
+  const body = bot.querySelector('.bot-body'), work = body.querySelector('.work'), head = body.querySelector('.work-head');
+  const chips = body.querySelector('.chips'), wt = head.querySelector('.wt');
+  const cards = {}; let plan = null, nChips = 0, final = null, failed = null;
+  const t0 = Date.now();
+  const tick = setInterval(() => { const s = Math.round((Date.now()-t0)/1000); head.title = s + 's'; }, 1000);
+  const add = el => { chips.appendChild(el); nChips++; toBottom(); };
+  function handle(ev){
+    switch (ev.type) {
+      case 'start': wt.textContent = 'Planning with ' + ev.model; break;
+      case 'model': wt.textContent = `Thinking: ${AGENT_NAME[ev.agent] || ev.agent} (model call ${ev.n})`; break;
+      case 'todos': {
+        const done = ev.todos.filter(t => t.status === 'completed').length;
+        if (!plan) { plan = liveChip('todos', 'The plan', ''); add(plan); }
+        plan.querySelector('.mm').textContent = `${done} of ${ev.todos.length} done`;
+        plan.querySelector('.in').innerHTML = ev.todos.map(t => `<div class="todo ${esc(t.status)}"><div class="box ${esc(t.status)}"></div><span>${esc(t.content)}</span></div>`).join('');
+        break; }
+      case 'subagent_start': {
+        const c = liveChip('subagent', `${ev.kind[0].toUpperCase()+ev.kind.slice(1)} subagent working`, 'in its own context');
+        c.classList.add('live');
+        c.querySelector('.in').innerHTML = `<div class="label">Task it was given</div><div>${esc(ev.task)}</div><div class="label">What it is doing</div><ol class="steps"></ol>`;
+        c._n = 0; cards[ev.id] = c; add(c);
+        wt.textContent = `The ${ev.kind} is working`;
+        break; }
+      case 'substep': {
+        const c = cards[ev.id]; if (!c) break;
+        const li = document.createElement('li'); li.textContent = ev.text; li.dataset.t = ev.text;
+        c.querySelector('.steps').appendChild(li); c._n++;
+        c.querySelector('.mm').textContent = `${c._n} steps so far`;
+        wt.textContent = `${ev.kind}: ${ev.text}`;
+        break; }
+      case 'substep_result': {
+        const c = cards[ev.id]; if (!c) break;
+        const lis = [...c.querySelectorAll('.steps li')].filter(l => l.dataset.t === ev.text && !l.dataset.done);
+        const li = lis[lis.length-1]; if (!li) break;
+        li.dataset.done = 1; const r = document.createElement('div'); r.className = 'res'; r.textContent = ev.body; li.appendChild(r);
+        break; }
+      case 'subagent_end': {
+        const c = cards[ev.id]; if (!c) break;
+        c.classList.remove('live');
+        const k = ev.kind[0].toUpperCase()+ev.kind.slice(1);
+        c.querySelector('.tt').textContent = `${k} subagent finished`;
+        c.querySelector('.mm').textContent = `${c._n} steps in its own context`;
+        c.querySelector('.in').insertAdjacentHTML('beforeend', `<div class="label">What it reported back</div><pre>${esc(ev.body)}</pre>`);
+        break; }
+      case 'file': {
+        const verb = {write:'Wrote', edit:'Edited', read:'Read'}[ev.op] || 'File';
+        const c = liveChip('file', `${verb} ${ev.path}`, ev.op === 'read' ? '' : `${String(ev.body||'').split('\n').length} lines`);
+        c.querySelector('.in').innerHTML = `<pre>${esc(ev.body)}</pre>`; add(c);
+        break; }
+      case 'approval': {
+        const c = liveChip('approval', `Paused for approval before writing ${ev.path}`, 'auto-approved in this demo');
+        c.querySelector('.in').innerHTML = `<div class="md">${mdLite(ev.preview)}</div>`; add(c);
+        wt.textContent = 'Approved, writing the final report';
+        break; }
+      case 'final': final = ev; break;
+      case 'error': failed = ev.message; break;
+    }
+  }
+  try {
+    const r = await fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({message:text})});
+    if (!r.ok) { let m = 'HTTP ' + r.status; try { m = (await r.json()).error || m; } catch(e) {} throw new Error(m); }
+    const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream:true});
+      let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i+1); if (line) { try { handle(JSON.parse(line)); } catch(e) {} } }
+    }
+    if (buf.trim()) { try { handle(JSON.parse(buf)); } catch(e) {} }
+  } catch (e) { failed = e.message; }
+  clearInterval(tick);
+  head.classList.add('done'); head.disabled = false;
+  head.insertAdjacentHTML('beforeend', '<span class="chev"></span>');
+  head.onclick = () => { const c = work.classList.toggle('collapsed'); head.setAttribute('aria-expanded', !c); };
+  const rep = document.createElement('div'); rep.style.animation = 'rise .35s ease both';
+  if (!final) {
+    wt.textContent = nChips ? `Stopped after ${nChips} steps` : 'Did not start';
+    rep.innerHTML = `<p class="reply">${esc(failed || 'The run ended without a report. The server may have hit its time limit.')}</p>`;
+    body.appendChild(rep); toBottom(); busy = false; sendBtn.disabled = !input.value.trim(); return;
+  }
+  wt.textContent = `Worked through ${nChips} steps`;
+  work.classList.add('collapsed'); head.setAttribute('aria-expanded', 'false');
+  rep.innerHTML = `<p class="reply">${esc(final.reply || 'Here is the report.')}</p>`;
+  if (final.partial || final.stopped) rep.insertAdjacentHTML('beforeend', `<div class="warn">${esc(final.partial ? 'The run stopped before the final report (' + (final.stopped || 'error') + '), so this is its latest draft.' : 'Note: the run ' + final.stopped + '.')}</div>`);
+  if (final.report) {
+    const fr = liveChip('file', final.partial ? 'Latest draft' : 'Final report', final.partial ? 'not reviewed' : '/final_report.md, approved before writing');
+    fr.querySelector('.in').innerHTML = `<div class="md">${mdLite(final.report)}</div>`;
+    fr.classList.add('report', 'open'); fr.querySelector('button').setAttribute('aria-expanded', 'true');
+    rep.appendChild(fr);
+  }
+  const st = final.stats;
+  rep.insertAdjacentHTML('beforeend', `<div class="stats">${esc(st.model)} &middot; ${st.model_calls} model calls, ${st.tool_calls} tool calls, ${st.searches} searches, ${st.fetches} pages read, ${st.input_tokens + st.output_tokens} tokens, ${st.seconds}s</div>`);
   body.appendChild(rep);
   scroller.scrollTo({top: Math.max(0, u.offsetTop - 12), behavior: reduce ? 'auto' : 'smooth'});
   busy = false; sendBtn.disabled = !input.value.trim();

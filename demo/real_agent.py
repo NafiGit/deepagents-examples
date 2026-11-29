@@ -1,0 +1,381 @@
+"""Real mode: the part 13 research agent with a real LLM and live web tools.
+
+Same deepagents shape as part 13 (planner -> researcher subagent -> draft ->
+critic subagent -> approval pause -> final report), but the model is real and
+the researcher searches and reads the live web instead of six saved docs.
+
+The model comes from environment variables, so any OpenAI-compatible provider
+works (Groq by default), or Gemini through GOOGLE_API_KEY:
+
+    LLM_API_KEY   key for an OpenAI-compatible endpoint (required for real mode)
+    LLM_BASE_URL  default https://api.groq.com/openai/v1
+    LLM_MODEL     default openai/gpt-oss-120b
+    GOOGLE_API_KEY  used only when LLM_API_KEY is not set (Gemini via Google's
+                    OpenAI-compatible endpoint); LLM_MODEL then defaults to gemini-2.5-flash
+
+run_stream() yields small dict events that the web page draws as cards while
+the agent works. Caps on time, model calls, searches and fetches keep one run
+inside a serverless function's time limit and a predictable token budget.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import queue
+import threading
+import time
+import uuid
+from typing import Any, Iterator
+
+from langchain_core.callbacks import BaseCallbackHandler
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+from deepagents import create_deep_agent
+
+from real_tools import RunBudget, make_tools
+
+MAIN = "research_lead"
+
+# ---------------------------------------------------------------- limits
+LIMITS = {
+    "run_seconds": float(os.environ.get("RUN_SECONDS", "230")),   # Vercel Hobby max is 300 s
+    "wrap_up_seconds": float(os.environ.get("WRAP_UP_SECONDS", "150")),
+    "max_model_calls": int(os.environ.get("MAX_MODEL_CALLS", "28")),
+    "max_searches": int(os.environ.get("MAX_SEARCHES", "6")),
+    "max_fetches": int(os.environ.get("MAX_FETCHES", "6")),
+    "max_tokens": int(os.environ.get("LLM_MAX_TOKENS", "2500")),
+    "recursion_limit": 70,
+}
+
+
+# ---------------------------------------------------------------- model
+def model_info() -> dict[str, str] | None:
+    if os.environ.get("LLM_API_KEY"):
+        return {"provider": "openai-compatible",
+                "base_url": os.environ.get("LLM_BASE_URL", "https://api.groq.com/openai/v1"),
+                "model": os.environ.get("LLM_MODEL", "openai/gpt-oss-120b")}
+    if os.environ.get("GOOGLE_API_KEY"):
+        # Gemini through Google's OpenAI-compatible endpoint, so no extra package is needed.
+        return {"provider": "google", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+                "model": os.environ.get("LLM_MODEL", "gemini-2.5-flash")}
+    return None
+
+
+def model_from_env():
+    """Build the chat model from env vars, or return None (the page then falls back to the scripted demo)."""
+    info = model_info()
+    if info is None:
+        return None
+    from langchain_openai import ChatOpenAI
+    key = os.environ.get("LLM_API_KEY") or os.environ["GOOGLE_API_KEY"]
+    return ChatOpenAI(model=info["model"], base_url=info["base_url"], api_key=key,
+                      temperature=0.2, max_tokens=LIMITS["max_tokens"], timeout=60, max_retries=2)
+
+
+def model_label() -> str:
+    info = model_info()
+    if info is None:
+        return "scripted fake (no key)"
+    host = info["base_url"].split("//")[-1].split("/")[0]
+    return f"{info['model']} via {host}"
+
+
+# ---------------------------------------------------------------- prompts
+def main_prompt(budget: RunBudget) -> str:
+    today = dt.date.today().isoformat()
+    return f"""You are a research lead. Today is {today}. You answer the user's question with a short,
+sourced report built from the live web. You never answer from memory alone.
+
+Work in this order:
+1. Call write_todos with 4 or 5 concrete steps for this question.
+2. Call the task tool with subagent_type "researcher". Give it one focused research brief and a notes
+   path such as /notes/research.md. If the question has two clearly separate parts you may start two
+   researchers in parallel, each with its own notes file. Never more than two.
+3. Read the notes and write a draft to /draft.md. Every factual claim needs a source URL from the notes.
+4. Call the task tool with subagent_type "critic" and ask it to review /draft.md against the notes files.
+5. Fix every problem the critic lists, then write the result to /final_report.md in Markdown:
+   a "# " title, a 2-3 sentence direct answer, "## Key findings" as bullets that end with [n] citations,
+   and "## Sources" as a numbered list of "[n] Title - URL". Say plainly what the sources did not settle.
+6. Mark all todos completed and reply to the user in two or three sentences.
+
+Keep the todo list current as you go. Never invent facts, numbers or URLs that are not in the notes.
+The whole team shares a budget of {budget.left['search']} web searches and {budget.left['fetch']} page fetches
+and about {int(budget.time_left() // 60)} minutes. If a tool says the budget or time is used up, stop
+researching and finish the report with what you have."""
+
+
+RESEARCHER_PROMPT = """You are a web researcher. Use web_search with short, specific queries, then call
+fetch_page on the 2 or 3 most relevant results to read what they actually say. Prefer official docs,
+primary sources and recent pages. Run at most 3 searches.
+
+Save your findings with write_file to the notes path you were given, as bullet points. Each bullet is
+one concrete fact (numbers, dates, names) and ends with its source URL in parentheses. If a fact only
+came from a search snippet and you did not fetch the page, add "(snippet only)". Do not add anything
+the sources did not say. Reply with one short paragraph: how many findings you saved and where."""
+
+CRITIC_PROMPT = """You are a strict reviewer. Read /draft.md and every file under /notes/ with ls and
+read_file. List every claim in the draft that has no source, cites a URL that is not in the notes, or
+says more than the notes support, and any important finding the draft left out. Reply with a numbered
+list, or the single word APPROVED."""
+
+
+def _is_final_report(request) -> bool:
+    return request.tool_call["args"].get("file_path", "").lstrip("/") == "final_report.md"
+
+
+APPROVAL = {"allowed_decisions": ["approve", "edit", "reject"], "when": _is_final_report,
+            "description": "Review the final report before it is written."}
+
+
+def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_model=None):
+    web_search, fetch_page = make_tools(budget)
+    subagents = [
+        {"name": "researcher",
+         "description": "Searches the live web, reads the best pages and saves sourced notes to a notes file.",
+         "system_prompt": RESEARCHER_PROMPT, "tools": [web_search, fetch_page]},
+        {"name": "critic",
+         "description": "Reviews /draft.md against the notes files and lists unsupported claims.",
+         "system_prompt": CRITIC_PROMPT, "tools": []},
+    ]
+    if researcher_model is not None:
+        subagents[0]["model"] = researcher_model
+    if critic_model is not None:
+        subagents[1]["model"] = critic_model
+    return create_deep_agent(
+        model=model,
+        system_prompt=main_prompt(budget),
+        subagents=subagents,
+        interrupt_on={"write_file": APPROVAL, "edit_file": APPROVAL},
+        checkpointer=InMemorySaver(),
+        name=MAIN,
+    )
+
+
+# ---------------------------------------------------------------- live events
+class StopRun(Exception):
+    """Raised from a callback to end a run that hit its model-call or time cap."""
+
+
+def _clip(text: Any, n: int) -> str:
+    text = str(text if text is not None else "")
+    return text if len(text) <= n else text[:n].rstrip() + " ..."
+
+
+class LiveEvents(BaseCallbackHandler):
+    """Turns LangChain callbacks into page events and enforces the run caps."""
+
+    raise_error = True  # let StopRun end the run instead of being logged and ignored
+
+    def __init__(self, emit, budget: RunBudget, max_model_calls: int):
+        self.emit, self.budget, self.max_calls = emit, budget, max_model_calls
+        self.model_calls = 0
+        self.tool_calls = 0
+        self.usage = {"input_tokens": 0, "output_tokens": 0}
+        self.files: dict[str, str] = {}
+        self.open_tools: dict[Any, dict] = {}
+        self.open_tasks: dict[str, list] = {}  # subagent kind -> stack of card ids
+        self.stop_reason: str | None = None
+        self.run_agent: dict[Any, str] = {}
+
+    # model calls ------------------------------------------------------
+    def on_chat_model_start(self, serialized, messages, *, run_id, metadata=None, **kw):
+        agent = (metadata or {}).get("lc_agent_name") or MAIN
+        if self.model_calls >= self.max_calls:
+            self.stop_reason = f"hit the cap of {self.max_calls} model calls"
+            raise StopRun(self.stop_reason)
+        if self.budget.time_left() < -20:
+            self.stop_reason = "ran out of time"
+            raise StopRun(self.stop_reason)
+        self.model_calls += 1
+        self.run_agent[run_id] = agent
+        self.emit({"type": "model", "agent": agent, "n": self.model_calls})
+
+    def on_llm_end(self, response, *, run_id, **kw):
+        try:
+            msg = response.generations[0][0].message
+            u = getattr(msg, "usage_metadata", None) or {}
+            self.usage["input_tokens"] += int(u.get("input_tokens") or 0)
+            self.usage["output_tokens"] += int(u.get("output_tokens") or 0)
+        except Exception:  # noqa: BLE001
+            return
+        # write_todos is applied by middleware without tool callbacks, so read the plan from the model's call.
+        agent = self.run_agent.pop(run_id, MAIN)
+        for tc in getattr(msg, "tool_calls", None) or []:
+            if tc.get("name") == "write_todos" and agent == MAIN:
+                todos = (tc.get("args") or {}).get("todos") or []
+                self.emit({"type": "todos", "todos": [{"content": t.get("content"), "status": t.get("status")}
+                                                      for t in todos if isinstance(t, dict)]})
+
+    # tool calls -------------------------------------------------------
+    def on_tool_start(self, serialized, input_str, *, run_id, metadata=None, inputs=None, **kw):
+        name = (serialized or {}).get("name", "tool")
+        agent = (metadata or {}).get("lc_agent_name") or MAIN
+        args = {k: v for k, v in (inputs or {}).items() if k not in ("runtime", "state", "tool_call_id")}
+        self.tool_calls += 1
+        self.open_tools[run_id] = {"name": name, "agent": agent, "args": args}
+        if name == "task":
+            kind = args.get("subagent_type", "subagent")
+            card = uuid.uuid4().hex[:8]
+            self.open_tasks.setdefault(kind, []).append(card)
+            self.emit({"type": "subagent_start", "id": card, "kind": kind,
+                       "task": _clip(args.get("description"), 400)})
+        elif agent != MAIN:
+            self.emit({"type": "substep", "kind": agent, "id": self._card(agent),
+                       "text": self._step_text(name, args)})
+
+    def on_tool_end(self, output, *, run_id, **kw):
+        t = self.open_tools.pop(run_id, None)
+        if t is None:
+            return
+        update = getattr(output, "update", None)
+        if isinstance(update, dict) and update.get("messages"):
+            output = update["messages"][-1]
+        text = str(getattr(output, "content", output))
+        name, agent, args = t["name"], t["agent"], t["args"]
+        if name in ("write_file", "edit_file"):
+            path = args.get("file_path", "")
+            if name == "write_file":
+                self.files[path] = str(args.get("content", ""))
+            if agent == MAIN and path.lstrip("/") != "final_report.md":
+                self.emit({"type": "file", "op": "write" if name == "write_file" else "edit", "path": path,
+                           "body": _clip(self.files.get(path) or args.get("new_string", ""), 4000)})
+        elif name == "task":
+            kind = args.get("subagent_type", "subagent")
+            stack = self.open_tasks.get(kind) or [None]
+            card = stack.pop(0)
+            self.emit({"type": "subagent_end", "id": card, "kind": kind, "body": _clip(text, 1500)})
+        elif agent == MAIN and name == "read_file":
+            self.emit({"type": "file", "op": "read", "path": args.get("file_path", ""), "body": _clip(text, 1500)})
+        elif agent != MAIN and name in ("web_search", "fetch_page"):
+            self.emit({"type": "substep_result", "kind": agent, "id": self._card(agent),
+                       "text": self._step_text(name, args), "body": _clip(text, 700)})
+
+    def on_tool_error(self, error, *, run_id, **kw):
+        t = self.open_tools.pop(run_id, None)
+        if t and t["name"] == "task":
+            kind = t["args"].get("subagent_type", "subagent")
+            stack = self.open_tasks.get(kind) or [None]
+            self.emit({"type": "subagent_end", "id": stack.pop(0), "kind": kind,
+                       "body": f"Stopped: {_clip(error, 200)}"})
+
+    # helpers ----------------------------------------------------------
+    def _card(self, kind: str) -> str | None:
+        stack = self.open_tasks.get(kind)
+        return stack[0] if stack else None
+
+    @staticmethod
+    def _step_text(name: str, args: dict) -> str:
+        if name == "web_search":
+            return f'Searched the web: "{_clip(args.get("query"), 120)}"'
+        if name == "fetch_page":
+            return f"Read {_clip(args.get('url'), 140)}"
+        if name in ("write_file", "edit_file", "read_file"):
+            verb = {"write_file": "Wrote", "edit_file": "Edited", "read_file": "Read"}[name]
+            return f"{verb} {args.get('file_path')}"
+        if name == "ls":
+            return "Listed files"
+        return name
+
+
+def _sources(report: str) -> list[str]:
+    import re
+    seen = []
+    for u in re.findall(r"https?://[^\s)\]>\"']+", report or ""):
+        u = u.rstrip(".,;")
+        if u not in seen:
+            seen.append(u)
+    return seen
+
+
+def run_stream(question: str, model=None, researcher_model=None, critic_model=None,
+               limits: dict | None = None, label: str | None = None) -> Iterator[dict]:
+    """Run one real research job and yield page events as it works. Ends with a 'final' event."""
+    lim = dict(LIMITS, **(limits or {}))
+    model = model or model_from_env()
+    if model is None:
+        yield {"type": "error", "message": "No model key is set on the server."}
+        return
+    budget = RunBudget(searches=lim["max_searches"], fetches=lim["max_fetches"], seconds=lim["wrap_up_seconds"])
+    q: queue.Queue = queue.Queue()
+    events = LiveEvents(q.put, budget, lim["max_model_calls"])
+    result: dict[str, Any] = {}
+    approvals: list[dict] = []
+    t0 = time.monotonic()
+
+    def work():
+        try:
+            agent = build_real_agent(model, budget, researcher_model, critic_model)
+            cfg = {"configurable": {"thread_id": uuid.uuid4().hex}, "callbacks": [events],
+                   "recursion_limit": lim["recursion_limit"]}
+            out = agent.invoke({"messages": [{"role": "user", "content": question}]}, config=cfg)
+            while out.get("__interrupt__"):
+                action = out["__interrupt__"][0].value["action_requests"][0]
+                preview = action["args"].get("content", "")
+                approvals.append({"path": action["args"].get("file_path"), "preview": preview})
+                q.put({"type": "approval", "path": action["args"].get("file_path"),
+                       "preview": _clip(preview, 4000)})
+                out = agent.invoke(Command(resume={"decisions": [{"type": "approve"}]}), config=cfg)
+            result["out"] = out
+        except StopRun as e:
+            result["stopped"] = str(e)
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            if "StopRun" in type(e).__name__ or (events.stop_reason and events.stop_reason in msg):
+                result["stopped"] = events.stop_reason
+            else:
+                result["error"] = f"{type(e).__name__}: {_clip(msg, 300)}"
+        finally:
+            q.put({"type": "_done"})
+
+    threading.Thread(target=work, daemon=True).start()
+    hard_deadline = t0 + lim["run_seconds"]
+    last_beat = time.monotonic()
+    while True:
+        remaining = hard_deadline - time.monotonic()
+        if remaining <= 0:
+            result.setdefault("stopped", "ran out of time")
+            break
+        try:
+            ev = q.get(timeout=min(5.0, remaining))
+        except queue.Empty:
+            if time.monotonic() - last_beat >= 5:
+                last_beat = time.monotonic()
+                yield {"type": "ping", "t": round(time.monotonic() - t0)}
+            continue
+        if ev["type"] == "_done":
+            break
+        last_beat = time.monotonic()
+        yield ev
+
+    out = result.get("out") or {}
+    files = {p: (d.get("content") if isinstance(d, dict) else str(d)) for p, d in (out.get("files") or {}).items()}
+    files = {**events.files, **files}
+    if isinstance(files.get("/final_report.md"), list):
+        files["/final_report.md"] = "\n".join(files["/final_report.md"])
+    report = files.get("/final_report.md") or ""
+    partial = False
+    if not report:
+        for p in ("/draft.md",) + tuple(k for k in files if k.startswith("/notes/")):
+            if files.get(p):
+                report, partial = files[p], True
+                break
+    reply = ""
+    msgs = out.get("messages") or []
+    if msgs:
+        c = msgs[-1].content
+        reply = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict))
+    stopped = result.get("stopped")
+    if stopped and not reply:
+        reply = f"The run {stopped}, so this is the best version it reached."
+    if result.get("error") and not report:
+        yield {"type": "error", "message": result["error"]}
+        return
+    yield {"type": "final", "reply": reply.strip(), "report": report, "partial": partial,
+           "sources": _sources(report), "files": {k: _clip(v, 8000) for k, v in files.items()},
+           "stopped": stopped, "error": result.get("error"),
+           "stats": {"model_calls": events.model_calls, "tool_calls": events.tool_calls,
+                     "searches": lim["max_searches"] - budget.left["search"],
+                     "fetches": lim["max_fetches"] - budget.left["fetch"],
+                     "approvals": len(approvals), "input_tokens": events.usage["input_tokens"],
+                     "output_tokens": events.usage["output_tokens"],
+                     "seconds": round(time.monotonic() - t0, 1), "model": label or model_label()}}

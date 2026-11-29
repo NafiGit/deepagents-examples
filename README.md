@@ -4,7 +4,7 @@ Runnable example code for the BlogLLM series **Deep Agents in Python, From Gloss
 
 Every part of the series has its scripts here, from listing the built-in tools (part 1) to a full research agent with subagents, a todo list, a virtual filesystem and a human approval step (part 13).
 
-**Live demo:** https://deepagents-examples.vercel.app (runs the part 13 research agent on scripted fake models, no key, no cost)
+**Live demo:** https://deepagents-examples.vercel.app runs the part 13 research agent. Once a model key is set on the server, it runs in **real mode**: a real LLM plans, a researcher subagent searches and reads the live web, and a critic subagent checks the draft before the final report is written. With no key it falls back to scripted fake models and says so in a banner.
 
 > This is independent example code written for the series. It is not LangChain's code and is not affiliated with LangChain. It uses LangChain's open-source [`deepagents`](https://github.com/langchain-ai/deepagents) library (MIT).
 
@@ -50,7 +50,7 @@ To use a real model, pass a provider string such as `anthropic:claude-sonnet-4-6
 | `part11` | The graph underneath: streaming, checkpoints, summarisation |
 | `part12` | Debugging and evaluating: trajectory checks, rubric evals, tests |
 | `part13` | Capstone research agent with its own README and tests |
-| `demo` | The web demo (FastAPI) that runs the part 13 agent on the fake models |
+| `demo` | The web demo (FastAPI): the part 13 agent with a real LLM and live web search, or scripted fake models when no key is set |
 
 ## Tested
 
@@ -62,19 +62,59 @@ On Nov 29, 2026 with the pinned versions and the fake model:
 
 ## Web demo
 
-`demo/` is a small FastAPI app with a phone-first chat page. Tap a suggested question (or type one) and it builds the part 13 agent, runs it end to end and shows the work as collapsible steps above the reply: plan updates, the researcher and critic subagent calls (with what each one did in its own context), the files it read and wrote, the approval pause and the final sourced report.
+`demo/` is a small FastAPI app with a phone-first chat page. It picks its mode from the environment.
+
+### Real mode (a real LLM and the live web)
+
+Set a model key and any question works. The page streams every step as it happens (NDJSON from `POST /api/run`):
+
+1. The lead agent writes a todo list with `write_todos`.
+2. It hands a research brief to the **researcher** subagent, which calls `web_search` and `fetch_page` on the live web and saves sourced notes to `/notes/research.md` in the deepagents virtual filesystem.
+3. The lead writes `/draft.md`, then sends it to the **critic** subagent, which checks every claim against the notes.
+4. The lead fixes what the critic found. Writing `/final_report.md` triggers the approval interrupt (shown as a card and auto-approved in the demo), and the report ends with numbered source URLs.
+
+Environment variables:
+
+| Variable | Needed | What it does |
+| --- | --- | --- |
+| `LLM_API_KEY` | yes (or `GOOGLE_API_KEY`) | Key for any OpenAI-compatible chat endpoint. Turns real mode on. |
+| `LLM_BASE_URL` | no | Default `https://api.groq.com/openai/v1` (Groq). Any OpenAI-compatible URL works (OpenAI, OpenRouter, Together, a local Ollama at `http://localhost:11434/v1`). |
+| `LLM_MODEL` | no | Default `openai/gpt-oss-120b`. It needs reliable tool calling. |
+| `GOOGLE_API_KEY` | alternative | Gemini via Google's OpenAI-compatible endpoint, used only when `LLM_API_KEY` is unset. `LLM_MODEL` then defaults to `gemini-2.5-flash`. |
+| `TAVILY_API_KEY` or `BRAVE_API_KEY` | recommended | A proper search API. Without one, search falls back to Bing's and DuckDuckGo's public result pages and then Wikipedia. These keyless sources are often throttled for servers and give noisier results. |
+| `RATE_LIMIT_PER_HOUR` | no | Runs per visitor IP per hour, default 5. |
+| `GLOBAL_RUNS_PER_HOUR` | no | Runs per hour across all visitors per server instance, default 60. |
+| `RUN_SECONDS`, `WRAP_UP_SECONDS`, `MAX_MODEL_CALLS`, `MAX_SEARCHES`, `MAX_FETCHES`, `LLM_MAX_TOKENS` | no | Per-run caps, defaults 230 s, 150 s, 28, 6, 6 and 2,500. |
+
+Run it locally:
 
 ```bash
 pip install -r demo/requirements.txt
-uvicorn demo.app:app --port 8000    # from the repo root
+export LLM_API_KEY=...            # e.g. a Groq key from console.groq.com
+uvicorn demo.app:app --port 8000  # from the repo root
 ```
+
+On Vercel, add the same variables under Project Settings > Environment Variables and redeploy. `vercel.json` sets `maxDuration` to 300 s, the Hobby plan maximum with Fluid compute.
+
+Safety and cost limits in real mode:
+
+- Questions are capped at 400 characters. Each visitor IP gets 5 runs an hour, with a global cap of 60 an hour. Both counters live in memory, so they are best effort on serverless, where each instance keeps its own count. Set a spending limit with your model provider as well.
+- Each run is capped at 28 model calls, 6 searches and 6 page fetches. After 150 s the tools tell the agent to stop researching and write up. At 230 s the stream ends and the page shows the latest draft.
+- There are no shell, code-execution or local-file tools. `fetch_page` only fetches public http(s) addresses. It blocks localhost, private and link-local IPs (re-checked on every redirect), caps downloads at 2 MB and clips the text it returns.
+- Groq's free tier allows 8,000 tokens per minute on `openai/gpt-oss-120b`. One run sends several long prompts, so free-tier runs can be slowed or cut off by rate limits. A paid Developer key (about $0.15 in and $0.60 out per million tokens) avoids that.
+
+Files: `demo/real_agent.py` (model from env, prompts, subagents, live events, caps), `demo/real_tools.py` (web search and page fetch with SSRF guards).
+
+### Scripted mode (no key)
+
+With no key the page shows a banner and runs the original offline demo. Tap a suggested question (or type one) and it builds the part 13 agent on scripted fake models, runs it end to end and shows the work as collapsible steps above the reply: plan updates, the researcher and critic subagent calls, the files it read and wrote, the approval pause and the final sourced report.
 
 Files: `demo/app.py` (API), `demo/scenarios.py` (the scripted runs), `demo/index.html` (the page), `demo/screenshots/` (phone 390x844 and desktop 1440x900, plus `shoot.py`, the Playwright script that took them).
 
-Limits of the live demo, honestly:
+Limits of scripted mode, honestly:
 
-- No LLM is called. The models are scripted, so the demo knows five questions, each backed by the six saved doc summaries in `part13/corpus/`. Typed questions are matched to the closest of the five by keywords; anything else gets a reply listing what it can do. The searches, files, todos, subagents and the approval interrupt are real deepagents code.
-- The approval pause is real, but the demo approves it automatically.
+- No LLM is called. The demo knows five questions, each backed by the six saved doc summaries in `part13/corpus/`. Typed questions are matched to the closest of the five by keywords. The searches, files, todos, subagents and the approval interrupt are real deepagents code.
+- In both modes the approval pause is real, but the demo approves it automatically.
 - Nothing is saved between runs.
 - The gVisor sandbox (part 10) and the MCP server (part 7) are not part of the live demo.
 

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep Agents demo: a research agent, step by step</title>
+<meta name="description" content="Run a LangChain deepagents research agent in your browser and watch its todos, files and subagent calls. Companion demo for the BlogLLM Deep Agents series.">
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0c10;color:#e8e6e1;line-height:1.5}
+  main{max-width:960px;margin:0 auto;padding:24px 16px 64px}
+  h1{font-size:1.6rem;margin:0 0 6px}
+  h2{font-size:1.1rem;margin:28px 0 10px;color:#f2c14e}
+  p{margin:6px 0}
+  a{color:#f2c14e}
+  .muted{color:#9a988f;font-size:.92rem}
+  button{background:#f2c14e;color:#111;border:0;border-radius:8px;padding:12px 20px;font-size:1rem;font-weight:600;cursor:pointer;margin-top:14px}
+  button:disabled{opacity:.6;cursor:wait}
+  .q{background:#15171d;border:1px solid #2a2d36;border-radius:8px;padding:12px;margin-top:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+  .stat{background:#15171d;border:1px solid #2a2d36;border-radius:8px;padding:10px}
+  .stat b{display:block;font-size:1.3rem;color:#f2c14e}
+  .step{border-left:3px solid #2a2d36;padding:8px 12px;margin:6px 0;background:#121419;border-radius:0 8px 8px 0;overflow-wrap:anywhere}
+  .step.model{border-color:#5b8def}
+  .step.tool{border-color:#f2c14e}
+  .step.task{border-color:#e0679b;background:#1a1218}
+  .step.approval{border-color:#4ccf8a;background:#101a14}
+  .tag{display:inline-block;font-size:.75rem;padding:1px 8px;border-radius:99px;background:#2a2d36;margin-right:6px}
+  .agent-researcher{background:#3b2a52}.agent-critic{background:#52302a}.agent-research_lead{background:#24364f}
+  pre{white-space:pre-wrap;word-break:break-word;background:#0f1115;border:1px solid #23262e;border-radius:6px;padding:8px;margin:6px 0 0;font-size:.82rem;max-height:260px;overflow:auto}
+  ul.todos{list-style:none;padding:0}
+  ul.todos li{padding:6px 10px;background:#15171d;border:1px solid #2a2d36;border-radius:6px;margin:4px 0}
+  details{background:#15171d;border:1px solid #2a2d36;border-radius:8px;padding:8px 12px;margin:6px 0}
+  summary{cursor:pointer;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+  <h1>A deep agent, step by step</h1>
+  <p class="muted">Part 13 of the <a href="https://blogllm.com/series/deep-agents">Deep Agents series on BlogLLM</a>. Code: <a href="https://github.com/NafiGit/deepagents-examples">github.com/NafiGit/deepagents-examples</a>.</p>
+  <p>Press run to watch a research agent built with LangChain's <code>deepagents</code> library. It plans with a todo list, hands the research to a <b>researcher</b> subagent, writes a draft, asks a <b>critic</b> subagent to review it, pauses for approval, then writes the final report.</p>
+  <p class="muted">This demo uses scripted fake models, so it is free and gives the same result every time. The agent code, tools, todos, files, subagents and approval pause are real deepagents code. No LLM is called.</p>
+  <div class="q"><span class="tag">question</span><span id="question">What does a team need to run a deep agent in production?</span></div>
+  <button id="run">Run the agent</button>
+  <div id="out"></div>
+</main>
+<script>
+const out = document.getElementById('out');
+const btn = document.getElementById('run');
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function fmtInput(inp){
+  if (inp == null) return '';
+  if (typeof inp === 'string') return inp;
+  return Object.entries(inp).map(([k,v]) => k + ': ' + v).join('\n');
+}
+function render(d){
+  const s = d.summary;
+  let h = `<h2>Run summary</h2><div class="grid">
+    <div class="stat"><b>${s.model_calls}</b>model calls</div>
+    <div class="stat"><b>${s.tool_calls}</b>tool calls</div>
+    <div class="stat"><b>${d.steps.filter(e=>e.name==='task').length}</b>subagent calls</div>
+    <div class="stat"><b>${d.approvals.length}</b>approval pause</div>
+    <div class="stat"><b>${s.wall_s}s</b>run time on the server</div></div>`;
+  h += `<h2>Final todo list</h2><ul class="todos">` + d.todos.map(t => `<li>${t.status==='completed'?'[done]':'['+esc(t.status)+']'} ${esc(t.content)}</li>`).join('') + `</ul>`;
+  h += `<h2>Every step</h2><p class="muted">Steps are listed in the order they finished, so a subagent's own steps appear just before the task call that started it.</p>`;
+  let ai = 0;
+  d.steps.forEach((e, i) => {
+    while (ai < d.approvals.length && d.approvals[ai].after_step <= i) {
+      const a = d.approvals[ai++];
+      h += `<div class="step approval"><span class="tag">pause</span><b>Human approval needed</b> before ${esc(a.tool)} ${esc(a.file_path)}: ${esc(a.decision)}<pre>${esc(a.preview)}</pre></div>`;
+    }
+    const agent = esc(e.agent);
+    if (e.kind === 'model') {
+      const calls = (e.tool_calls||[]).length ? 'asks for: ' + e.tool_calls.map(esc).join(', ') : 'replies with text, no tool call';
+      h += `<div class="step model"><span class="tag agent-${agent}">${agent}</span><span class="tag">model</span>${calls}</div>`;
+    } else {
+      const cls = e.name === 'task' ? 'task' : 'tool';
+      const label = e.name === 'task' ? 'subagent call (task)' : esc(e.name);
+      h += `<div class="step ${cls}"><span class="tag agent-${agent}">${agent}</span><span class="tag">tool</span><b>${label}</b> <span class="muted">${esc(e.status)}, ${e.ms} ms</span>`;
+      if (e.input) h += `<pre>${esc(fmtInput(e.input))}</pre>`;
+      if (e.output) h += `<details><summary>result</summary><pre>${esc(e.output)}</pre></details>`;
+      h += `</div>`;
+    }
+  });
+  h += `<h2>Files the agent wrote (virtual filesystem)</h2>`;
+  for (const [p, c] of Object.entries(d.files)) h += `<details${p==='/final_report.md'?' open':''}><summary>${esc(p)}</summary><pre>${esc(c)}</pre></details>`;
+  h += `<h2>Final answer</h2><div class="q">${esc(d.final_answer)}</div>`;
+  h += `<p class="muted" style="margin-top:20px">Want a real model? Clone the repo and run <code>python -m research_agent.run --model anthropic:claude-sonnet-4-6</code> in part13 with your own API key.</p>`;
+  out.innerHTML = h;
+}
+btn.onclick = async () => {
+  btn.disabled = true; btn.textContent = 'Running...';
+  out.innerHTML = '<p class="muted">Building the agent and running it on the server...</p>';
+  try {
+    const r = await fetch('/api/run', {method: 'POST'});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    document.getElementById('question').textContent = d.question;
+    render(d);
+  } catch (err) {
+    out.innerHTML = '<p>Run failed: ' + esc(err.message) + '. Try again in a few seconds.</p>';
+  }
+  btn.disabled = false; btn.textContent = 'Run it again';
+};
+</script>
+</body>
+</html>

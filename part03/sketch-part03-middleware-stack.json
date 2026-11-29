@@ -1,0 +1,18 @@
+{"width":1600,"height":900,"title":"What create_deep_agent builds (0.7.42)",
+"groups":[{"x":440,"y":100,"w":710,"h":760,"label":"middleware stack, in order","color":"grey"}],
+"nodes":[
+{"id":"you","label":"create_deep_agent(\nmodel, tools,\nsystem_prompt)","x":40,"y":360,"w":330,"h":170,"color":"gold","bold":true},
+{"id":"fs","label":"Filesystem: ls, read_file, write_file,\nedit_file, delete, glob, grep","x":490,"y":150,"w":620,"h":100,"color":"green","size":25},
+{"id":"sub","label":"SubAgents: task tool +\ngeneral-purpose helper","x":490,"y":270,"w":620,"h":100,"color":"purple","size":25},
+{"id":"sum","label":"Summarization + PatchToolCalls","x":490,"y":390,"w":620,"h":80,"color":"blue","size":25},
+{"id":"mine","label":"your middleware= goes here\ne.g. TodoListMiddleware","x":490,"y":490,"w":620,"h":100,"color":"gold","size":25},
+{"id":"opt","label":"prompt caching, plus skills, memory\nand approvals if you set them","x":490,"y":610,"w":620,"h":100,"color":"white","size":25},
+{"id":"tail","label":"UnsupportedContent + ModelRefusal","x":490,"y":730,"w":620,"h":80,"color":"grey","size":25},
+{"id":"lc","label":"LangChain\ncreate_agent","x":1220,"y":330,"w":280,"h":130,"color":"blue","bold":true},
+{"id":"lg","label":"LangGraph\ngraph","x":1220,"y":580,"w":280,"h":130,"color":"blue"}
+],
+"edges":[
+{"from":"you","to":"mine","label":"builds","lx":-10,"ly":-30},
+{"from":"sum","to":"lc","label":"passed to","ly":-26},
+{"from":"lc","to":"lg","label":"compiles to","lx":80}
+]}

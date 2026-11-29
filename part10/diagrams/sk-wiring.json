@@ -1,0 +1,173 @@
+{
+ "width": 1600,
+ "height": 900,
+ "title": "Wiring gVisor into a deep agent",
+ "groups": [
+  {
+   "x": 40,
+   "y": 110,
+   "w": 760,
+   "h": 740,
+   "label": "your Python process (host)",
+   "color": "grey"
+  },
+  {
+   "x": 860,
+   "y": 110,
+   "w": 700,
+   "h": 740,
+   "label": "fresh gVisor sandbox per command",
+   "color": "gold"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "llm",
+   "label": "LLM",
+   "x": 90,
+   "y": 170,
+   "w": 200,
+   "h": 100,
+   "color": "blue"
+  },
+  {
+   "id": "fm",
+   "label": "FilesystemMiddleware\nexecute, read_file, ...",
+   "x": 380,
+   "y": 160,
+   "w": 380,
+   "h": 120,
+   "color": "white"
+  },
+  {
+   "id": "gb",
+   "label": "GVisorSandbox\n(BaseSandbox subclass)",
+   "x": 380,
+   "y": 400,
+   "w": 380,
+   "h": 130,
+   "color": "gold",
+   "bold": true
+  },
+  {
+   "id": "ws",
+   "label": "host dir\n/tmp/agent-ws",
+   "x": 90,
+   "y": 640,
+   "w": 280,
+   "h": 120,
+   "color": "green"
+  },
+  {
+   "id": "sec",
+   "label": "everything else:\n~/.ssh, .env, /home",
+   "x": 420,
+   "y": 640,
+   "w": 340,
+   "h": 120,
+   "color": "red"
+  },
+  {
+   "id": "run",
+   "label": "runsc run\n--network=none",
+   "x": 960,
+   "y": 170,
+   "w": 300,
+   "h": 110,
+   "color": "gold"
+  },
+  {
+   "id": "sh",
+   "label": "/bin/sh -c cmd\nas 'root' in sandbox",
+   "x": 1180,
+   "y": 400,
+   "w": 340,
+   "h": 130,
+   "color": "white"
+  },
+  {
+   "id": "ro",
+   "label": "read-only rootfs\n(small Ubuntu)",
+   "x": 900,
+   "y": 630,
+   "w": 300,
+   "h": 120,
+   "color": "grey"
+  },
+  {
+   "id": "mw",
+   "label": "/workspace\n(rw bind)",
+   "x": 1250,
+   "y": 630,
+   "w": 270,
+   "h": 120,
+   "color": "green"
+  }
+ ],
+ "edges": [
+  {
+   "from": "llm",
+   "to": "fm",
+   "label": "tool call"
+  },
+  {
+   "from": "fm",
+   "to": "gb",
+   "label": "execute(cmd)",
+   "lx": 90,
+   "ly": 0
+  },
+  {
+   "from": "gb",
+   "to": "run",
+   "label": "OCI config.json",
+   "lx": 40,
+   "ly": -50
+  },
+  {
+   "from": "run",
+   "to": "sh",
+   "label": "starts",
+   "lx": 40,
+   "ly": -10
+  },
+  {
+   "from": "sh",
+   "to": "ro",
+   "label": "can read",
+   "dashed": true,
+   "lx": -20,
+   "ly": -20
+  },
+  {
+   "from": "sh",
+   "to": "mw",
+   "label": "can write",
+   "color": "green",
+   "lx": 60,
+   "ly": 0
+  },
+  {
+   "from": "gb",
+   "to": "ws",
+   "label": "upload / download",
+   "dashed": true,
+   "lx": -40,
+   "ly": 0
+  }
+ ],
+ "notes": [
+  {
+   "x": 590,
+   "y": 800,
+   "text": "not mounted: the sandbox cannot see it",
+   "color": "red"
+  },
+  {
+   "x": 1385,
+   "y": 790,
+   "text": "= host /tmp/agent-ws",
+   "color": "green"
+  }
+ ]
+}

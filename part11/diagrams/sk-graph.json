@@ -1,0 +1,158 @@
+{
+ "width": 1600,
+ "height": 900,
+ "title": "A deep agent is a LangGraph loop that saves every step",
+ "groups": [
+  {
+   "x": 40,
+   "y": 100,
+   "w": 1080,
+   "h": 560,
+   "label": "compiled graph: create_deep_agent(...)",
+   "color": "grey"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "st",
+   "label": "__start__",
+   "x": 80,
+   "y": 330,
+   "w": 170,
+   "h": 90,
+   "shape": "ellipse",
+   "color": "white"
+  },
+  {
+   "id": "pt",
+   "label": "PatchToolCalls\n.before_agent",
+   "x": 300,
+   "y": 315,
+   "w": 240,
+   "h": 120,
+   "color": "purple"
+  },
+  {
+   "id": "m",
+   "label": "model",
+   "x": 620,
+   "y": 170,
+   "w": 200,
+   "h": 110,
+   "color": "blue",
+   "bold": true
+  },
+  {
+   "id": "t",
+   "label": "tools",
+   "x": 620,
+   "y": 480,
+   "w": 200,
+   "h": 110,
+   "color": "green",
+   "bold": true
+  },
+  {
+   "id": "pn",
+   "label": "ParentNotifier\n.after_agent",
+   "x": 880,
+   "y": 170,
+   "w": 220,
+   "h": 110,
+   "color": "purple"
+  },
+  {
+   "id": "cp",
+   "label": "checkpointer\n(thread_id)",
+   "x": 1230,
+   "y": 170,
+   "w": 300,
+   "h": 140,
+   "color": "gold",
+   "bold": true
+  },
+  {
+   "id": "ui",
+   "label": "your UI\nstream modes",
+   "x": 1230,
+   "y": 480,
+   "w": 300,
+   "h": 140,
+   "color": "white"
+  },
+  {
+   "id": "en",
+   "label": "__end__",
+   "x": 900,
+   "y": 400,
+   "w": 180,
+   "h": 90,
+   "shape": "ellipse",
+   "color": "white"
+  }
+ ],
+ "edges": [
+  {
+   "from": "st",
+   "to": "pt"
+  },
+  {
+   "from": "pt",
+   "to": "m"
+  },
+  {
+   "from": "m",
+   "to": "t",
+   "label": "tool calls",
+   "off": -45,
+   "lx": 60,
+   "ly": 0
+  },
+  {
+   "from": "t",
+   "to": "m",
+   "label": "results",
+   "color": "green",
+   "off": -45,
+   "lx": -55,
+   "ly": 0
+  },
+  {
+   "from": "m",
+   "to": "pn",
+   "label": "no calls",
+   "lx": 0,
+   "ly": -30
+  },
+  {
+   "from": "pn",
+   "to": "en"
+  },
+  {
+   "from": "pn",
+   "to": "cp",
+   "label": "checkpoint\nevery step",
+   "dashed": true,
+   "color": "gold",
+   "lx": 0,
+   "ly": -45
+  },
+  {
+   "from": "t",
+   "to": "ui",
+   "label": "values / updates /\nmessages / custom",
+   "dashed": true,
+   "lx": 0,
+   "ly": 45
+  }
+ ],
+ "notes": [
+  {
+   "x": 330,
+   "y": 720,
+   "text": "subagents run as nested graphs inside 'tools'",
+   "color": "grey",
+   "size": 26
+  }
+ ]
+}

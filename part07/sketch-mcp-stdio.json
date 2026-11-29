@@ -1,0 +1,127 @@
+{
+ "width": 1600,
+ "height": 900,
+ "title": "Your tools and MCP tools share one list",
+ "groups": [
+  {
+   "x": 60,
+   "y": 110,
+   "w": 900,
+   "h": 740,
+   "label": "your Python process",
+   "color": "grey"
+  },
+  {
+   "x": 1090,
+   "y": 110,
+   "w": 450,
+   "h": 740,
+   "label": "child process (stdio)",
+   "color": "grey"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "llm",
+   "label": "LLM",
+   "x": 190,
+   "y": 170,
+   "w": 200,
+   "h": 100,
+   "color": "blue"
+  },
+  {
+   "id": "a",
+   "label": "create_deep_agent\ntools = built-ins\n+ @tool + MCP",
+   "x": 110,
+   "y": 400,
+   "w": 360,
+   "h": 190,
+   "color": "gold",
+   "bold": true
+  },
+  {
+   "id": "t",
+   "label": "@tool functions\n(run in-process)",
+   "x": 560,
+   "y": 180,
+   "w": 340,
+   "h": 130,
+   "color": "green"
+  },
+  {
+   "id": "c",
+   "label": "MultiServerMCPClient\nStructuredTool wrappers",
+   "x": 560,
+   "y": 580,
+   "w": 340,
+   "h": 150,
+   "color": "purple"
+  },
+  {
+   "id": "s",
+   "label": "notes_server.py\nFastMCP\nsearch_notes\nword_count",
+   "x": 1140,
+   "y": 520,
+   "w": 350,
+   "h": 270,
+   "color": "red"
+  }
+ ],
+ "edges": [
+  {
+   "from": "a",
+   "to": "llm",
+   "label": "tool schemas",
+   "off": -30,
+   "lx": -100,
+   "ly": 0
+  },
+  {
+   "from": "llm",
+   "to": "a",
+   "label": "tool_calls",
+   "color": "blue",
+   "off": -30,
+   "lx": 85,
+   "ly": 0
+  },
+  {
+   "from": "a",
+   "to": "t",
+   "label": "call"
+  },
+  {
+   "from": "a",
+   "to": "c",
+   "label": "await call",
+   "ly": 40,
+   "lx": 10
+  },
+  {
+   "from": "c",
+   "to": "s",
+   "label": "JSON-RPC\nstdin / stdout",
+   "off": -25,
+   "ly": -40
+  },
+  {
+   "from": "s",
+   "to": "c",
+   "label": "content blocks",
+   "dashed": true,
+   "color": "red",
+   "off": -25,
+   "ly": 40
+  }
+ ],
+ "notes": [
+  {
+   "x": 1315,
+   "y": 220,
+   "text": "started by the client,\none per session",
+   "color": "grey",
+   "size": 26
+  }
+ ]
+}

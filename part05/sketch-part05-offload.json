@@ -1,0 +1,16 @@
+{"width":1600,"height":900,"title":"Big tool result? Save it, send a preview",
+"nodes":[
+{"id":"t","label":"fetch_logs\n157,889 chars","x":60,"y":360,"w":300,"h":160,"color":"gold","bold":true},
+{"id":"c","label":"over 20,000\ntokens x 4\nchars?","x":470,"y":340,"w":300,"h":200,"shape":"diamond","color":"white"},
+{"id":"f","label":"write file\n/large_tool_results/c1\nfull text kept","x":930,"y":130,"w":480,"h":170,"color":"blue"},
+{"id":"p","label":"ToolMessage in context\nhead + tail preview\n436 tokens","x":930,"y":380,"w":480,"h":170,"color":"green"},
+{"id":"s","label":"small result\ngoes in as is","x":930,"y":640,"w":480,"h":150,"color":"grey"}
+],
+"edges":[
+{"from":"t","to":"c","label":"result"},
+{"from":"c","to":"f","label":"yes","lx":-30,"ly":-25},
+{"from":"c","to":"p","label":"yes","ly":-25},
+{"from":"c","to":"s","label":"no","lx":-30,"ly":30},
+{"from":"p","to":"f","label":"read_file / grep later","dashed":true,"lx":130}
+],
+"notes":[{"x":210,"y":620,"text":"raw: 76,999 tokens\nin context: 436 tokens","color":"gold","size":26}]}

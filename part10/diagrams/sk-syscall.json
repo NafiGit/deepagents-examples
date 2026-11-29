@@ -1,0 +1,211 @@
+{
+ "width": 1600,
+ "height": 900,
+ "title": "Where an agent's syscall goes",
+ "groups": [
+  {
+   "x": 40,
+   "y": 95,
+   "w": 480,
+   "h": 780,
+   "label": "plain container",
+   "color": "red"
+  },
+  {
+   "x": 560,
+   "y": 95,
+   "w": 480,
+   "h": 780,
+   "label": "gVisor (runsc)",
+   "color": "gold"
+  },
+  {
+   "x": 1080,
+   "y": 95,
+   "w": 480,
+   "h": 780,
+   "label": "microVM (Firecracker)",
+   "color": "blue"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "a1",
+   "label": "agent code",
+   "x": 130,
+   "y": 150,
+   "w": 300,
+   "h": 90,
+   "color": "white"
+  },
+  {
+   "id": "k1",
+   "label": "HOST kernel\n(shared, full API)",
+   "x": 110,
+   "y": 650,
+   "w": 340,
+   "h": 130,
+   "color": "red",
+   "bold": true
+  },
+  {
+   "id": "a2",
+   "label": "agent code",
+   "x": 650,
+   "y": 150,
+   "w": 300,
+   "h": 90,
+   "color": "white"
+  },
+  {
+   "id": "s2",
+   "label": "Sentry\nuser-space kernel (Go)",
+   "x": 630,
+   "y": 350,
+   "w": 340,
+   "h": 110,
+   "color": "gold",
+   "bold": true
+  },
+  {
+   "id": "g2",
+   "label": "Gofer\nfiles only",
+   "x": 820,
+   "y": 560,
+   "w": 190,
+   "h": 90,
+   "color": "green"
+  },
+  {
+   "id": "k2",
+   "label": "HOST kernel\n(small allow-list)",
+   "x": 630,
+   "y": 700,
+   "w": 340,
+   "h": 110,
+   "color": "grey"
+  },
+  {
+   "id": "a3",
+   "label": "agent code",
+   "x": 1170,
+   "y": 150,
+   "w": 300,
+   "h": 90,
+   "color": "white"
+  },
+  {
+   "id": "gk",
+   "label": "guest Linux kernel",
+   "x": 1150,
+   "y": 350,
+   "w": 340,
+   "h": 90,
+   "color": "blue"
+  },
+  {
+   "id": "vmm",
+   "label": "VMM + KVM\nfew virtio devices",
+   "x": 1150,
+   "y": 530,
+   "w": 340,
+   "h": 110,
+   "color": "purple"
+  },
+  {
+   "id": "k3",
+   "label": "HOST kernel",
+   "x": 1150,
+   "y": 720,
+   "w": 340,
+   "h": 90,
+   "color": "grey"
+  }
+ ],
+ "edges": [
+  {
+   "from": "a1",
+   "to": "k1",
+   "label": "every syscall\ngoes straight in",
+   "color": "red",
+   "ly": 0
+  },
+  {
+   "from": "a2",
+   "to": "s2",
+   "label": "trapped",
+   "lx": 60,
+   "ly": 0
+  },
+  {
+   "from": "s2",
+   "to": "g2",
+   "label": "file RPC",
+   "lx": 80,
+   "ly": 0
+  },
+  {
+   "from": "s2",
+   "to": "k2",
+   "label": "few host calls",
+   "dashed": true,
+   "dx1": -80,
+   "dx2": -80,
+   "lx": -95,
+   "ly": 0
+  },
+  {
+   "from": "g2",
+   "to": "k2",
+   "label": "open files",
+   "dashed": true,
+   "lx": 95,
+   "ly": 15
+  },
+  {
+   "from": "a3",
+   "to": "gk",
+   "label": "syscall",
+   "color": "blue",
+   "lx": 60,
+   "ly": 0
+  },
+  {
+   "from": "gk",
+   "to": "vmm",
+   "label": "device I/O",
+   "color": "blue",
+   "lx": 70,
+   "ly": 0
+  },
+  {
+   "from": "vmm",
+   "to": "k3",
+   "label": "host calls",
+   "dashed": true,
+   "color": "purple",
+   "lx": 70,
+   "ly": 0
+  }
+ ],
+ "notes": [
+  {
+   "x": 280,
+   "y": 850,
+   "text": "one kernel bug = escape",
+   "color": "red"
+  },
+  {
+   "x": 800,
+   "y": 850,
+   "text": "two layers to break",
+   "color": "gold"
+  },
+  {
+   "x": 1320,
+   "y": 850,
+   "text": "hardware boundary, needs KVM",
+   "color": "blue"
+  }
+ ]
+}

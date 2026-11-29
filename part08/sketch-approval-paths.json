@@ -1,0 +1,147 @@
+{
+ "width": 1600,
+ "height": 900,
+ "title": "One paused tool call, three ways out",
+ "nodes": [
+  {
+   "id": "m",
+   "label": "model proposes\nsend_email(...)",
+   "x": 80,
+   "y": 360,
+   "w": 300,
+   "h": 150,
+   "color": "blue"
+  },
+  {
+   "id": "h",
+   "label": "HITL after_model\ninterrupt()",
+   "x": 470,
+   "y": 360,
+   "w": 300,
+   "h": 150,
+   "color": "gold",
+   "bold": true
+  },
+  {
+   "id": "cp",
+   "label": "checkpointer\nsaves the thread",
+   "x": 470,
+   "y": 640,
+   "w": 300,
+   "h": 130,
+   "color": "grey"
+  },
+  {
+   "id": "you",
+   "label": "human\nreviewer",
+   "x": 540,
+   "y": 130,
+   "w": 170,
+   "h": 120,
+   "shape": "ellipse",
+   "color": "white"
+  },
+  {
+   "id": "ap",
+   "label": "approve\ntool runs as is",
+   "x": 930,
+   "y": 140,
+   "w": 290,
+   "h": 130,
+   "color": "green"
+  },
+  {
+   "id": "ed",
+   "label": "edit\nnew args run",
+   "x": 930,
+   "y": 370,
+   "w": 290,
+   "h": 130,
+   "color": "purple"
+  },
+  {
+   "id": "rj",
+   "label": "reject\ntool never runs",
+   "x": 930,
+   "y": 600,
+   "w": 290,
+   "h": 130,
+   "color": "red"
+  },
+  {
+   "id": "n",
+   "label": "model\nnext step",
+   "x": 1370,
+   "y": 370,
+   "w": 200,
+   "h": 130,
+   "color": "blue"
+  }
+ ],
+ "edges": [
+  {
+   "from": "m",
+   "to": "h",
+   "label": "tool_calls"
+  },
+  {
+   "from": "h",
+   "to": "cp",
+   "label": "pause",
+   "dashed": true,
+   "color": "grey",
+   "lx": 45,
+   "ly": 0
+  },
+  {
+   "from": "h",
+   "to": "you",
+   "label": "__interrupt__",
+   "lx": -95,
+   "ly": 0
+  },
+  {
+   "from": "h",
+   "to": "ap",
+   "size": 21,
+   "lx": -30,
+   "ly": -10
+  },
+  {
+   "from": "h",
+   "to": "ed"
+  },
+  {
+   "from": "h",
+   "to": "rj"
+  },
+  {
+   "from": "ap",
+   "to": "n",
+   "label": "result",
+   "ly": -25
+  },
+  {
+   "from": "ed",
+   "to": "n",
+   "label": "result\n+ note",
+   "ly": -40
+  },
+  {
+   "from": "rj",
+   "to": "n",
+   "label": "reason",
+   "color": "red",
+   "ly": 25
+  }
+ ],
+ "notes": [
+  {
+   "x": 850,
+   "y": 800,
+   "text": "resume with Command(resume={\"decisions\": [...]})",
+   "color": "gold",
+   "size": 26
+  }
+ ]
+}

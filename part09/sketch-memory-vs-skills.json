@@ -1,0 +1,103 @@
+{
+ "width": 1600,
+ "height": 900,
+ "title": "Memory is always on. Skills load on demand.",
+ "groups": [
+  {
+   "x": 50,
+   "y": 110,
+   "w": 610,
+   "h": 740,
+   "label": "what the model sees",
+   "color": "grey"
+  },
+  {
+   "x": 1000,
+   "y": 110,
+   "w": 550,
+   "h": 740,
+   "label": "files in the backend",
+   "color": "grey"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "mem",
+   "label": "system prompt:\n<agent_memory>\nfull AGENTS.md text",
+   "x": 90,
+   "y": 160,
+   "w": 530,
+   "h": 170,
+   "color": "gold",
+   "bold": true
+  },
+  {
+   "id": "sk",
+   "label": "system prompt:\nskills list with\nname + description",
+   "x": 90,
+   "y": 400,
+   "w": 530,
+   "h": 170,
+   "color": "green"
+  },
+  {
+   "id": "tc",
+   "label": "tool message:\nfull SKILL.md body",
+   "x": 90,
+   "y": 650,
+   "w": 530,
+   "h": 150,
+   "color": "purple"
+  },
+  {
+   "id": "am",
+   "label": "/memories/\nAGENTS.md",
+   "x": 1050,
+   "y": 170,
+   "w": 450,
+   "h": 150,
+   "color": "gold"
+  },
+  {
+   "id": "sm",
+   "label": "/skills/release-notes/\nSKILL.md",
+   "x": 1050,
+   "y": 430,
+   "w": 450,
+   "h": 150,
+   "color": "green"
+  }
+ ],
+ "edges": [
+  {
+   "from": "am",
+   "to": "mem",
+   "label": "loaded once per thread",
+   "off": -30,
+   "ly": 30
+  },
+  {
+   "from": "mem",
+   "to": "am",
+   "label": "edit_file",
+   "dashed": true,
+   "color": "grey",
+   "off": -30,
+   "ly": -26
+  },
+  {
+   "from": "sm",
+   "to": "sk",
+   "label": "frontmatter only",
+   "ly": -28
+  },
+  {
+   "from": "sm",
+   "to": "tc",
+   "label": "read_file, when needed",
+   "color": "purple",
+   "ly": -34,
+   "lx": -30
+  }
+ ]
+}

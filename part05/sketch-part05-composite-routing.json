@@ -1,0 +1,17 @@
+{"width":1600,"height":900,"title":"One filesystem, three homes: CompositeBackend",
+"groups":[{"x":560,"y":110,"w":980,"h":740,"label":"CompositeBackend: longest prefix wins","color":"grey"}],
+"nodes":[
+{"id":"a","label":"Agent\nfile tools","x":70,"y":360,"w":290,"h":160,"color":"gold","bold":true},
+{"id":"r","label":"route by\npath prefix","x":610,"y":350,"w":260,"h":180,"shape":"diamond","color":"white"},
+{"id":"st","label":"StateBackend\n/scratch.md\nthread only","x":1080,"y":160,"w":400,"h":170,"color":"blue"},
+{"id":"sb","label":"StoreBackend\n/memories/style.md\nall threads","x":1080,"y":365,"w":400,"h":170,"color":"green"},
+{"id":"fb","label":"FilesystemBackend\n/project/README.md\nreal disk","x":1080,"y":570,"w":400,"h":170,"color":"red"}
+],
+"edges":[
+{"from":"a","to":"r","label":"write_file(path)"},
+{"from":"r","to":"st","label":"default","lx":-20,"ly":-30},
+{"from":"r","to":"sb","label":"/memories/","ly":-28},
+{"from":"r","to":"fb","label":"/project/","lx":-20,"ly":30}
+],
+"notes":[{"x":215,"y":600,"text":"ls / shows\n/memories/ /project/\n/scratch.md","color":"grey","size":24},
+{"x":1050,"y":800,"text":"permissions are checked before any backend is called","color":"gold","size":24}]}

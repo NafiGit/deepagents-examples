@@ -1,0 +1,167 @@
+{
+ "width": 1600,
+ "height": 900,
+ "title": "Summarization: state keeps everything, the model sees less",
+ "groups": [
+  {
+   "x": 40,
+   "y": 110,
+   "w": 460,
+   "h": 740,
+   "label": "state['messages'] (kept)",
+   "color": "grey"
+  },
+  {
+   "x": 560,
+   "y": 110,
+   "w": 480,
+   "h": 740,
+   "label": "what the model is sent",
+   "color": "blue"
+  },
+  {
+   "x": 1100,
+   "y": 110,
+   "w": 460,
+   "h": 740,
+   "label": "backend file",
+   "color": "green"
+  }
+ ],
+ "nodes": [
+  {
+   "id": "o1",
+   "label": "human: task",
+   "x": 90,
+   "y": 170,
+   "w": 360,
+   "h": 70,
+   "color": "white",
+   "size": 24
+  },
+  {
+   "id": "o2",
+   "label": "ai + tool (a.md)",
+   "x": 90,
+   "y": 260,
+   "w": 360,
+   "h": 70,
+   "color": "white",
+   "size": 24
+  },
+  {
+   "id": "o3",
+   "label": "ai + tool (b.md)",
+   "x": 90,
+   "y": 350,
+   "w": 360,
+   "h": 70,
+   "color": "white",
+   "size": 24
+  },
+  {
+   "id": "o4",
+   "label": "ai + tool (c.md)",
+   "x": 90,
+   "y": 520,
+   "w": 360,
+   "h": 70,
+   "color": "gold",
+   "size": 24
+  },
+  {
+   "id": "o5",
+   "label": "ai + tool (ls)",
+   "x": 90,
+   "y": 610,
+   "w": 360,
+   "h": 70,
+   "color": "gold",
+   "size": 24
+  },
+  {
+   "id": "sum",
+   "label": "human: summary\n+ path to history",
+   "x": 620,
+   "y": 250,
+   "w": 360,
+   "h": 120,
+   "color": "blue",
+   "bold": true
+  },
+  {
+   "id": "k1",
+   "label": "ai + tool (c.md)",
+   "x": 620,
+   "y": 520,
+   "w": 360,
+   "h": 70,
+   "color": "gold",
+   "size": 24
+  },
+  {
+   "id": "k2",
+   "label": "ai + tool (ls)",
+   "x": 620,
+   "y": 610,
+   "w": 360,
+   "h": 70,
+   "color": "gold",
+   "size": 24
+  },
+  {
+   "id": "f",
+   "label": "/conversation_history/\nsession_....md",
+   "x": 1150,
+   "y": 260,
+   "w": 360,
+   "h": 120,
+   "color": "green"
+  }
+ ],
+ "edges": [
+  {
+   "from": "o3",
+   "to": "sum",
+   "label": "summarized",
+   "color": "blue",
+   "lx": 0,
+   "ly": -30
+  },
+  {
+   "from": "o4",
+   "to": "k1",
+   "label": "kept as is",
+   "lx": 0,
+   "ly": -30
+  },
+  {
+   "from": "sum",
+   "to": "f",
+   "label": "read_file\nif needed",
+   "dashed": true,
+   "lx": 0,
+   "ly": -45
+  }
+ ],
+ "notes": [
+  {
+   "x": 270,
+   "y": 460,
+   "text": "older turns",
+   "color": "grey"
+  },
+  {
+   "x": 800,
+   "y": 790,
+   "text": "trigger: 85% of window (default)",
+   "color": "blue"
+  },
+  {
+   "x": 1330,
+   "y": 470,
+   "text": "older turns saved\nhere in full",
+   "color": "green"
+  }
+ ]
+}

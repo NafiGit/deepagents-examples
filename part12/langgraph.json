@@ -1,0 +1,7 @@
+{
+  "dependencies": ["."],
+  "graphs": {
+    "word_counter": "./graph.py:agent"
+  },
+  "env": ".env"
+}

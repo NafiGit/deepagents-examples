@@ -109,8 +109,9 @@ def _tool_name(t):
 
 class SlimTools(AgentMiddleware):
     """Drop unused filesystem tools and shorten long descriptions before each model call.
-    With a budget, also take away web_search and fetch_page once the research budget is spent, so a
-    researcher has to write its notes instead of asking for more searches."""
+    With a budget, once the research budget is spent, web_search and fetch_page stay in the list (Groq
+    rejects calls to tools missing from the request) but their descriptions say they are switched off,
+    so the researcher writes its notes instead of asking for more searches."""
 
     def __init__(self, budget: RunBudget | None = None):
         super().__init__()
@@ -121,7 +122,12 @@ class SlimTools(AgentMiddleware):
         spent = self.budget is not None and self.budget.exhausted()
         for t in request.tools or []:
             name = _tool_name(t)
-            if name in DROP_TOOLS or (spent and name in ("web_search", "fetch_page")):
+            if name in DROP_TOOLS:
+                continue
+            if spent and name in ("web_search", "fetch_page") and not isinstance(t, dict) and hasattr(t, "model_copy"):
+                t = t.model_copy(update={"description": "SWITCHED OFF: the research budget is used up. "
+                                         "Do not call this. Call write_file now with the notes you have."})
+                tools.append(t)
                 continue
             if name in SHORT_DESC and not isinstance(t, dict) and hasattr(t, "model_copy"):
                 t = t.model_copy(update={"description": SHORT_DESC[name]})
@@ -172,7 +178,7 @@ researching and finish the report with what you have."""
 RESEARCHER_PROMPT = """You are a web researcher. Use web_search with short, specific queries, then call
 fetch_page on the 2 or 3 most relevant results to read what they actually say. Prefer official docs,
 primary sources and recent pages. Run at most 3 searches.
-When a tool says the budget or time is used up, or the search tools disappear, call write_file right
+When a tool says the budget or time is used up, or says it is switched off, call write_file right
 away with what you have. Never finish without writing the notes file.
 
 Save your findings with write_file to the notes path you were given, as bullet points. Each bullet is

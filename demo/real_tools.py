@@ -65,9 +65,9 @@ class RunBudget:
     def spend(self, kind: str) -> str | None:
         with self.lock:
             if self.time_left() <= 0:
-                return "Time budget used up. Stop researching and write with what you already have."
+                return "Time budget used up. Stop researching and call write_file now with what you already have."
             if self.left[kind] <= 0:
-                return f"No {kind} calls left in this run. Use what you already found."
+                return f"No {kind} calls left in this run. Use what you already found; if nothing else is left, call write_file now."
             self.left[kind] -= 1
             return None
 

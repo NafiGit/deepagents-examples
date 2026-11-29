@@ -31,6 +31,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from deepagents import create_deep_agent
+from langchain.agents.middleware import AgentMiddleware, TodoListMiddleware
 
 from real_tools import RunBudget, make_tools
 
@@ -38,11 +39,11 @@ MAIN = "research_lead"
 
 # ---------------------------------------------------------------- limits
 LIMITS = {
-    "run_seconds": float(os.environ.get("RUN_SECONDS", "230")),   # Vercel Hobby max is 300 s
-    "wrap_up_seconds": float(os.environ.get("WRAP_UP_SECONDS", "150")),
+    "run_seconds": float(os.environ.get("RUN_SECONDS", "265")),   # Vercel Hobby max is 300 s
+    "wrap_up_seconds": float(os.environ.get("WRAP_UP_SECONDS", "185")),
     "max_model_calls": int(os.environ.get("MAX_MODEL_CALLS", "28")),
-    "max_searches": int(os.environ.get("MAX_SEARCHES", "6")),
-    "max_fetches": int(os.environ.get("MAX_FETCHES", "6")),
+    "max_searches": int(os.environ.get("MAX_SEARCHES", "4")),
+    "max_fetches": int(os.environ.get("MAX_FETCHES", "4")),
     "max_tokens": int(os.environ.get("LLM_MAX_TOKENS", "2500")),
     "recursion_limit": 70,
 }
@@ -69,7 +70,62 @@ def model_from_env():
     from langchain_openai import ChatOpenAI
     key = os.environ.get("LLM_API_KEY") or os.environ["GOOGLE_API_KEY"]
     return ChatOpenAI(model=info["model"], base_url=info["base_url"], api_key=key,
-                      temperature=0.2, max_tokens=LIMITS["max_tokens"], timeout=60, max_retries=2)
+                      temperature=0.2, max_tokens=LIMITS["max_tokens"], timeout=60, max_retries=6)  # Groq free tier: retry 429s using its retry-after
+
+
+def role_model_from_env(role: str):
+    """Researcher and critic run on a second model by default. Groq's free plan meters tokens per minute
+    per model, so splitting roles across two models doubles the usable budget. Set LLM_SUBAGENT_MODEL=same
+    to use one model for everything."""
+    info = model_info()
+    if info is None or info["provider"] != "openai-compatible":
+        return None
+    name = os.environ.get("LLM_SUBAGENT_MODEL", "openai/gpt-oss-20b" if "groq.com" in info["base_url"] else "same")
+    if name == "same" or name == info["model"]:
+        return None
+    from langchain_openai import ChatOpenAI
+    return ChatOpenAI(model=name, base_url=info["base_url"], api_key=os.environ["LLM_API_KEY"],
+                      temperature=0.2, max_tokens=LIMITS["max_tokens"], timeout=60, max_retries=6)  # Groq free tier: retry 429s using its retry-after
+
+
+# Free tiers count every token, and deepagents' default tool schemas are about 3,700 tokens per call.
+# Keep only the tools this team uses and give the long ones short descriptions.
+DROP_TOOLS = {"delete", "glob", "grep", "edit_file"}
+SHORT_DESC = {
+    "read_file": "Read a file from the shared virtual filesystem. Args: file_path (absolute, e.g. /notes/research.md).",
+    "write_file": "Write a whole file to the shared virtual filesystem. Args: file_path, content.",
+    "ls": "List files in a directory of the shared virtual filesystem. Args: path (e.g. / or /notes).",
+}
+TODO_TOOL_DESC = ("Create or update the task list. Pass the full list each time; each item has content and "
+                  "status (pending, in_progress or completed). Keep exactly one item in_progress while working.")
+TODO_PROMPT = "## write_todos\nKeep a short todo list with write_todos and mark items completed as you finish them."
+
+
+def _tool_name(t):
+    if isinstance(t, dict):
+        return t.get("name") or t.get("function", {}).get("name")
+    return getattr(t, "name", None)
+
+
+class SlimTools(AgentMiddleware):
+    """Drop unused filesystem tools and shorten long descriptions before each model call."""
+
+    def _slim(self, request):
+        tools = []
+        for t in request.tools or []:
+            name = _tool_name(t)
+            if name in DROP_TOOLS:
+                continue
+            if name in SHORT_DESC and not isinstance(t, dict) and hasattr(t, "model_copy"):
+                t = t.model_copy(update={"description": SHORT_DESC[name]})
+            tools.append(t)
+        return request.override(tools=tools)
+
+    def wrap_model_call(self, request, handler):
+        return handler(self._slim(request))
+
+    async def awrap_model_call(self, request, handler):
+        return await handler(self._slim(request))
 
 
 def model_label() -> str:
@@ -77,7 +133,9 @@ def model_label() -> str:
     if info is None:
         return "scripted fake (no key)"
     host = info["base_url"].split("//")[-1].split("/")[0]
-    return f"{info['model']} via {host}"
+    sub = os.environ.get("LLM_SUBAGENT_MODEL", "openai/gpt-oss-20b" if "groq.com" in info["base_url"] else "same")
+    extra = f" (subagents: {sub})" if info["provider"] == "openai-compatible" and sub not in ("same", info["model"]) else ""
+    return f"{info['model']}{extra} via {host}"
 
 
 # ---------------------------------------------------------------- prompts
@@ -132,10 +190,10 @@ def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_mod
     subagents = [
         {"name": "researcher",
          "description": "Searches the live web, reads the best pages and saves sourced notes to a notes file.",
-         "system_prompt": RESEARCHER_PROMPT, "tools": [web_search, fetch_page]},
+         "system_prompt": RESEARCHER_PROMPT, "tools": [web_search, fetch_page], "middleware": [SlimTools()]},
         {"name": "critic",
          "description": "Reviews /draft.md against the notes files and lists unsupported claims.",
-         "system_prompt": CRITIC_PROMPT, "tools": []},
+         "system_prompt": CRITIC_PROMPT, "tools": [], "middleware": [SlimTools()]},
     ]
     if researcher_model is not None:
         subagents[0]["model"] = researcher_model
@@ -145,6 +203,8 @@ def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_mod
         model=model,
         system_prompt=main_prompt(budget),
         subagents=subagents,
+        # deepagents 0.7.x no longer adds the todo tool by default; the lead needs write_todos.
+        middleware=[TodoListMiddleware(system_prompt=TODO_PROMPT, tool_description=TODO_TOOL_DESC), SlimTools()],
         interrupt_on={"write_file": APPROVAL, "edit_file": APPROVAL},
         checkpointer=InMemorySaver(),
         name=MAIN,
@@ -291,7 +351,11 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
                limits: dict | None = None, label: str | None = None) -> Iterator[dict]:
     """Run one real research job and yield page events as it works. Ends with a 'final' event."""
     lim = dict(LIMITS, **(limits or {}))
-    model = model or model_from_env()
+    if model is None:
+        model = model_from_env()
+        sub = role_model_from_env("subagent")
+        researcher_model = researcher_model or sub
+        critic_model = critic_model or sub
     if model is None:
         yield {"type": "error", "message": "No model key is set on the server."}
         return

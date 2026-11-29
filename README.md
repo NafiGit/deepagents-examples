@@ -80,11 +80,12 @@ Environment variables:
 | `LLM_API_KEY` | yes (or `GOOGLE_API_KEY`) | Key for any OpenAI-compatible chat endpoint. Turns real mode on. |
 | `LLM_BASE_URL` | no | Default `https://api.groq.com/openai/v1` (Groq). Any OpenAI-compatible URL works (OpenAI, OpenRouter, Together, a local Ollama at `http://localhost:11434/v1`). |
 | `LLM_MODEL` | no | Default `openai/gpt-oss-120b`. It needs reliable tool calling. |
+| `LLM_SUBAGENT_MODEL` | no | Model for the researcher and critic. On Groq it defaults to `openai/gpt-oss-20b`, because the free plan meters tokens per minute per model, so two models double the budget. Set `same` to use `LLM_MODEL` everywhere. |
 | `GOOGLE_API_KEY` | alternative | Gemini via Google's OpenAI-compatible endpoint, used only when `LLM_API_KEY` is unset. `LLM_MODEL` then defaults to `gemini-2.5-flash`. |
 | `TAVILY_API_KEY` or `BRAVE_API_KEY` | recommended | A proper search API. Without one, search falls back to Bing's and DuckDuckGo's public result pages and then Wikipedia. These keyless sources are often throttled for servers and give noisier results. |
 | `RATE_LIMIT_PER_HOUR` | no | Runs per visitor IP per hour, default 5. |
 | `GLOBAL_RUNS_PER_HOUR` | no | Runs per hour across all visitors per server instance, default 60. |
-| `RUN_SECONDS`, `WRAP_UP_SECONDS`, `MAX_MODEL_CALLS`, `MAX_SEARCHES`, `MAX_FETCHES`, `LLM_MAX_TOKENS` | no | Per-run caps, defaults 230 s, 150 s, 28, 6, 6 and 2,500. |
+| `RUN_SECONDS`, `WRAP_UP_SECONDS`, `MAX_MODEL_CALLS`, `MAX_SEARCHES`, `MAX_FETCHES`, `LLM_MAX_TOKENS`, `FETCH_MAX_CHARS` | no | Per-run caps, defaults 265 s, 185 s, 28, 4, 4, 2,500 and 2,000 characters per page. |
 
 Run it locally:
 
@@ -121,3 +122,12 @@ Limits of scripted mode, honestly:
 ## License
 
 MIT, see `LICENSE`.
+
+### Running on Groq's free plan
+
+The free plan allows about 8,000 tokens per minute and 200,000 tokens per day per model. To fit, the demo
+drops the filesystem tools this team never uses (`delete`, `glob`, `grep`, `edit_file`), shortens the long
+tool descriptions, adds `write_todos` explicitly (deepagents 0.7 no longer adds it by default), clips pages
+to 2,000 characters, refuses to read the same URL twice and retries rate-limited calls. A run still uses
+roughly 30,000 to 60,000 tokens, so expect a handful of full runs per day on the free plan. A paid Developer
+key removes the per-minute squeeze.

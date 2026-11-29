@@ -9,7 +9,7 @@ fetch_page downloads one public http(s) page and returns readable text.
 Guard rails (this runs on a public server):
 - only http/https, only public IPs (no localhost, private or link-local ranges),
   re-checked on every redirect, at most 3 redirects;
-- 10 s timeout, 2 MB download cap, text clipped to 6,000 characters;
+- 10 s timeout, 2 MB download cap, text clipped to 2,000 characters (FETCH_MAX_CHARS);
 - per-run budgets on searches and fetches, enforced through RunBudget.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/130.0 Safari/537.36")
 HEADERS = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"}
 MAX_BYTES = 2_000_000
-MAX_CHARS = 6_000
+MAX_CHARS = int(os.environ.get("FETCH_MAX_CHARS", "2000"))
 
 
 def _client() -> httpx.Client:
@@ -246,11 +246,13 @@ def search_web(q: str, k: int = 5):
         try:
             raw = fn(q, k)
         except Exception as e:  # noqa: BLE001 - try the next backend
-            errors.append(f"{name}: {type(e).__name__}")
+            code = getattr(getattr(e, "response", None), "status_code", "")
+            errors.append(f"{name}: {type(e).__name__}{' ' + str(code) if code else ''}")
             continue
         hits = _relevant(q, raw)
         if hits:
-            return name, hits
+            failed = [x for x in errors if not x.endswith("no relevant results")]
+            return (name + (f" after {'; '.join(failed)}" if failed else "")), hits
         if raw and loose is None:
             loose = (name, raw)
         errors.append(f"{name}: no relevant results")
@@ -278,6 +280,7 @@ def page_text(raw: str) -> tuple[str, str]:
 # ---------------------------------------------------------------- tools
 def make_tools(budget: RunBudget):
     """Build web_search and fetch_page bound to one run's budget."""
+    read_urls: set[str] = set()
 
     @tool
     def web_search(query: str, max_results: int = 5) -> str:
@@ -297,9 +300,13 @@ def make_tools(budget: RunBudget):
 
     @tool
     def fetch_page(url: str) -> str:
-        """Download one public web page and return its readable text (clipped to about 6,000 characters).
+        """Download one public web page and return its readable text (clipped to about 2,000 characters).
         Use it on URLs from web_search results to read what a source actually says."""
+        key = url.strip().rstrip("/")
+        if key in read_urls:
+            return f"You already read {url} in this run. Use your notes instead of reading it again."
         refusal = budget.spend("fetch")
+        read_urls.add(key)
         if refusal:
             return refusal
         try:

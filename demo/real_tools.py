@@ -45,6 +45,19 @@ class RunBudget:
         self.left = {"search": searches, "fetch": fetches}
         self.deadline = time.monotonic() + seconds
         self.lock = threading.Lock()
+        self.found: list[dict] = []  # every search hit and page read, for a fallback report
+
+    def exhausted(self) -> bool:
+        """True once research should stop: time is up, or no searches and no fetches remain."""
+        return self.time_left() <= 0 or (self.left["search"] <= 0 and self.left["fetch"] <= 0)
+
+    def record(self, title: str, url: str, snippet: str, read: bool = False):
+        with self.lock:
+            for f in self.found:
+                if f["url"] == url:
+                    f["read"] = f["read"] or read
+                    return
+            self.found.append({"title": title, "url": url, "snippet": snippet, "read": read})
 
     def time_left(self) -> float:
         return self.deadline - time.monotonic()
@@ -294,6 +307,8 @@ def make_tools(budget: RunBudget):
         if backend is None:
             return f"Search failed on every backend ({', '.join(hits)}). Try a different query."
         lines = [f"Results for {query!r} (via {backend}):"]
+        for h in hits:
+            budget.record(h.get("title", ""), h.get("url", ""), h.get("snippet", ""))
         for i, h in enumerate(hits, 1):
             lines.append(f"{i}. {h['title']}\n   {h['url']}\n   {h['snippet']}")
         return "\n".join(lines)
@@ -327,6 +342,7 @@ def make_tools(budget: RunBudget):
         if not text.strip():
             return f"{url} returned no readable text (it may need JavaScript)."
         clipped = text[:MAX_CHARS] + ("\n[... clipped]" if len(text) > MAX_CHARS else "")
+        budget.record(title or url, url.strip(), " ".join(text.split())[:300], read=True)
         return f"URL: {r.url}\nTitle: {title}\n\n{clipped}"
 
     return [web_search, fetch_page]

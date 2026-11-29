@@ -40,10 +40,10 @@ MAIN = "research_lead"
 # ---------------------------------------------------------------- limits
 LIMITS = {
     "run_seconds": float(os.environ.get("RUN_SECONDS", "265")),   # Vercel Hobby max is 300 s
-    "wrap_up_seconds": float(os.environ.get("WRAP_UP_SECONDS", "185")),
+    "wrap_up_seconds": float(os.environ.get("WRAP_UP_SECONDS", "130")),  # leaves the lead ~2 min to draft, review, write
     "max_model_calls": int(os.environ.get("MAX_MODEL_CALLS", "28")),
-    "max_searches": int(os.environ.get("MAX_SEARCHES", "4")),
-    "max_fetches": int(os.environ.get("MAX_FETCHES", "4")),
+    "max_searches": int(os.environ.get("MAX_SEARCHES", "3")),
+    "max_fetches": int(os.environ.get("MAX_FETCHES", "3")),
     "max_tokens": int(os.environ.get("LLM_MAX_TOKENS", "2500")),
     "recursion_limit": 70,
 }
@@ -108,13 +108,20 @@ def _tool_name(t):
 
 
 class SlimTools(AgentMiddleware):
-    """Drop unused filesystem tools and shorten long descriptions before each model call."""
+    """Drop unused filesystem tools and shorten long descriptions before each model call.
+    With a budget, also take away web_search and fetch_page once the research budget is spent, so a
+    researcher has to write its notes instead of asking for more searches."""
+
+    def __init__(self, budget: RunBudget | None = None):
+        super().__init__()
+        self.budget = budget
 
     def _slim(self, request):
         tools = []
+        spent = self.budget is not None and self.budget.exhausted()
         for t in request.tools or []:
             name = _tool_name(t)
-            if name in DROP_TOOLS:
+            if name in DROP_TOOLS or (spent and name in ("web_search", "fetch_page")):
                 continue
             if name in SHORT_DESC and not isinstance(t, dict) and hasattr(t, "model_copy"):
                 t = t.model_copy(update={"description": SHORT_DESC[name]})
@@ -165,6 +172,8 @@ researching and finish the report with what you have."""
 RESEARCHER_PROMPT = """You are a web researcher. Use web_search with short, specific queries, then call
 fetch_page on the 2 or 3 most relevant results to read what they actually say. Prefer official docs,
 primary sources and recent pages. Run at most 3 searches.
+When a tool says the budget or time is used up, or the search tools disappear, call write_file right
+away with what you have. Never finish without writing the notes file.
 
 Save your findings with write_file to the notes path you were given, as bullet points. Each bullet is
 one concrete fact (numbers, dates, names) and ends with its source URL in parentheses. If a fact only
@@ -190,7 +199,7 @@ def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_mod
     subagents = [
         {"name": "researcher",
          "description": "Searches the live web, reads the best pages and saves sourced notes to a notes file.",
-         "system_prompt": RESEARCHER_PROMPT, "tools": [web_search, fetch_page], "middleware": [SlimTools()]},
+         "system_prompt": RESEARCHER_PROMPT, "tools": [web_search, fetch_page], "middleware": [SlimTools(budget)]},
         {"name": "critic",
          "description": "Reviews /draft.md against the notes files and lists unsupported claims.",
          "system_prompt": CRITIC_PROMPT, "tools": [], "middleware": [SlimTools()]},
@@ -226,8 +235,9 @@ class LiveEvents(BaseCallbackHandler):
 
     raise_error = True  # let StopRun end the run instead of being logged and ignored
 
-    def __init__(self, emit, budget: RunBudget, max_model_calls: int):
+    def __init__(self, emit, budget: RunBudget, max_model_calls: int, grace: float = 20.0):
         self.emit, self.budget, self.max_calls = emit, budget, max_model_calls
+        self.grace = grace  # seconds past the research wrap-up still allowed for writing
         self.model_calls = 0
         self.tool_calls = 0
         self.usage = {"input_tokens": 0, "output_tokens": 0}
@@ -243,7 +253,7 @@ class LiveEvents(BaseCallbackHandler):
         if self.model_calls >= self.max_calls:
             self.stop_reason = f"hit the cap of {self.max_calls} model calls"
             raise StopRun(self.stop_reason)
-        if self.budget.time_left() < -20:
+        if self.budget.time_left() < -self.grace:
             self.stop_reason = "ran out of time"
             raise StopRun(self.stop_reason)
         self.model_calls += 1
@@ -361,7 +371,8 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
         return
     budget = RunBudget(searches=lim["max_searches"], fetches=lim["max_fetches"], seconds=lim["wrap_up_seconds"])
     q: queue.Queue = queue.Queue()
-    events = LiveEvents(q.put, budget, lim["max_model_calls"])
+    events = LiveEvents(q.put, budget, lim["max_model_calls"],
+                        grace=max(20.0, lim["run_seconds"] - lim["wrap_up_seconds"] - 25))
     result: dict[str, Any] = {}
     approvals: list[dict] = []
     t0 = time.monotonic()
@@ -423,6 +434,18 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
             if files.get(p):
                 report, partial = files[p], True
                 break
+    if not report and budget.found:
+        # Nobody wrote notes in time: show what the researcher actually found, clearly unreviewed.
+        read = [f for f in budget.found if f["read"]]
+        rest = [f for f in budget.found if not f["read"]][: max(0, 8 - len(read))]
+        lines = ["# Sources found (unfinished run)", "",
+                 "The run ended before the team wrote and checked a report. These are the pages the "
+                 "researcher found, unreviewed. Pages it opened and read come first.", "", "## Sources"]
+        for i, f in enumerate(read + rest, 1):
+            tag = "read" if f["read"] else "search result"
+            snip = " ".join(str(f["snippet"]).split())[:220]
+            lines.append(f"{i}. {f['title'] or f['url']} - {f['url']} ({tag})" + (f"\n   {snip}" if snip else ""))
+        report, partial = "\n".join(lines), True
     reply = ""
     msgs = out.get("messages") or []
     if msgs:

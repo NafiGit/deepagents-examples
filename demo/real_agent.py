@@ -36,7 +36,7 @@ import re
 from langchain.agents.middleware import AgentMiddleware, TodoListMiddleware, hook_config
 from langchain_core.messages import AIMessage, HumanMessage
 
-from real_tools import RunBudget, _relevant, make_tools
+from real_tools import RunBudget, _relevant, auto_read, make_tools
 
 MAIN = "research_lead"
 
@@ -132,6 +132,12 @@ class SlimTools(AgentMiddleware):
                                          "Do not call this. Call write_file now with the notes you have."})
                 tools.append(t)
                 continue
+            if (not spent and name == "web_search" and self.budget is not None and self.budget.search_blocked()
+                    and not isinstance(t, dict) and hasattr(t, "model_copy")):
+                t = t.model_copy(update={"description": "PAUSED: read a page first. Searches are refused until "
+                                         "you call fetch_page on one of the results you already have."})
+                tools.append(t)
+                continue
             if name in SHORT_DESC and not isinstance(t, dict) and hasattr(t, "model_copy"):
                 t = t.model_copy(update={"description": SHORT_DESC[name]})
             tools.append(t)
@@ -152,25 +158,42 @@ def _keep_relevant(text: str, found: list[dict]) -> list[dict]:
 
 
 def auto_notes(found: list[dict], brief: str = "") -> str:
-    """Notes built by code from what the researcher already fetched, when the model stops making progress."""
+    """Notes built by code from what was found, when the model stops making progress. Every bullet says
+    where it came from: [page text] was read from the page itself, [snippet only] is a search-result
+    preview that nobody opened, too short to support claims like 'no newer version exists'."""
     items = _keep_relevant(brief, found) if brief else list(found)
     read = [f for f in items if f.get("read")]
     rest = [f for f in items if not f.get("read")][:6]
     lines = ["# Research notes (saved automatically)", "",
-             "The research budget ran out before the researcher wrote its notes, so these were saved from the "
-             "pages it read and the search results it got. Text is quoted from each source, not checked further.", ""]
+             "The researcher did not write its notes in time, so these were saved by code from the pages that "
+             "were read and the search results. Text is quoted from each source, not checked further.",
+             "Each line is tagged [page text] (read from the page) or [snippet only] (search preview, not "
+             "opened). Base version, date and 'nothing else changed' claims on [page text] lines only.", ""]
     if read:
         lines.append("## Pages read")
         for f in read:
             body = " ".join(str(f.get("excerpt") or f.get("snippet") or "").split())[:900]
-            lines.append(f"- {f.get('title') or f['url']}: {body} ({f['url']})")
+            lines.append(f"- [page text] {f.get('title') or f['url']}: {body} ({f['url']})")
         lines.append("")
     if rest:
         lines.append("## Search results not opened (snippet only)")
         for f in rest:
             snip = " ".join(str(f.get("snippet") or "").split())[:280]
-            lines.append(f"- {f.get('title') or f['url']}: {snip} ({f['url']}) (snippet only)")
+            lines.append(f"- [snippet only] {f.get('title') or f['url']}: {snip} ({f['url']})")
     return "\n".join(lines).rstrip() + "\n"
+
+
+def page_text_section(found: list[dict], urls: list[str]) -> str:
+    """Extra notes section for pages the code opened after the researcher wrote snippet-only notes."""
+    rows = [f for f in found if f.get("read") and f["url"] in urls]
+    if not rows:
+        return ""
+    out = ["", "## Pages read by code (the researcher opened none)",
+           "Use these [page text] lines over snippet-only notes for versions, dates and what changed."]
+    for f in rows:
+        body = " ".join(str(f.get("excerpt") or "").split())[:900]
+        out.append(f"- [page text] {f.get('title') or f['url']}: {body} ({f['url']})")
+    return "\n".join(out) + "\n"
 
 
 NOTES_RE = re.compile(r"/notes/[\w.-]+\.md")
@@ -182,9 +205,9 @@ class AutoNotes(AgentMiddleware):
     spent (or the model re-reads a page twice, or tries to finish without notes), it writes the notes file
     itself from what was already found and ends the researcher, handing control back to the lead."""
 
-    def __init__(self, budget: RunBudget, notify=None):
+    def __init__(self, budget: RunBudget, notify=None, notify_read=None):
         super().__init__()
-        self.budget, self.notify = budget, notify
+        self.budget, self.notify, self.notify_read = budget, notify, notify_read
         self.refusals = 0
 
     @staticmethod
@@ -205,6 +228,15 @@ class AutoNotes(AgentMiddleware):
         if not self.budget.found:
             return None  # nothing to save; let the model answer normally
         from deepagents.backends.utils import create_file_data
+        got = []
+        if self.budget.reads() < 2:
+            # Notes must rest on real page text: open the top results the model never read.
+            got = auto_read(self.budget, brief, want=2)
+            if got and self.notify_read:
+                try:
+                    self.notify_read(got)
+                except Exception:  # noqa: BLE001
+                    pass
         body = auto_notes(self.budget.found, brief)
         n_read = sum(1 for f in self.budget.found if f.get("read"))
         text = (f"Research stopped ({reason}). Notes were saved automatically to {path} from {n_read} pages read "
@@ -234,7 +266,7 @@ class AutoNotes(AgentMiddleware):
         calls = getattr(last, "tool_calls", None) or []
         names = [c.get("name") for c in calls]
         if any(n == "write_file" for n in names):
-            return None
+            return self._top_up_notes(state, last, calls)
         m = NOTES_RE.search(self._brief(state))
         path = m.group(0) if m else "/notes/research.md"
         if self._notes_written(state, path):
@@ -248,7 +280,7 @@ class AutoNotes(AgentMiddleware):
         if b.exhausted():
             return self._finish(state, "search and read budget used up", last.id)
         refused = any(
-            (c.get("name") == "web_search" and b.left["search"] <= 0) or
+            (c.get("name") == "web_search" and (b.left["search"] <= 0 or b.search_blocked())) or
             (c.get("name") == "fetch_page" and b.left["fetch"] <= 0) for c in research)
         if refused:
             # One over-budget call is allowed through (the tool refuses it and points at what is left, e.g.
@@ -262,6 +294,30 @@ class AutoNotes(AgentMiddleware):
                     for f in self.budget.found) for c in research):
             return self._finish(state, "it kept re-reading the same page", last.id)
         return None
+
+
+    def _top_up_notes(self, state, last, calls):
+        """The researcher is writing notes without having read a single page (run 8). Open the top results
+        now and append their page text to the notes it is writing, so the lead and critic see real text."""
+        if self.budget.reads() > 0 or not self.budget.found:
+            return None
+        got = auto_read(self.budget, self._brief(state), want=2)
+        extra = page_text_section(self.budget.found, got)
+        if not extra:
+            return None
+        if self.notify_read:
+            try:
+                self.notify_read(got)
+            except Exception:  # noqa: BLE001
+                pass
+        new_calls = []
+        for c in calls:
+            if c.get("name") == "write_file" and str((c.get("args") or {}).get("file_path", "")).startswith("/notes/"):
+                args = dict(c.get("args") or {})
+                args["content"] = str(args.get("content", "")).rstrip() + "\n" + extra
+                c = {**c, "args": args}
+            new_calls.append(c)
+        return {"messages": [AIMessage(content=last.content, tool_calls=new_calls, id=last.id)]}
 
 
 NO_FINDINGS = "Critic returned no findings."
@@ -342,6 +398,9 @@ Work in this order:
 6. Mark all todos completed and reply to the user in two or three sentences.
 
 Keep the todo list current as you go. Never invent facts, numbers or URLs that are not in the notes.
+Notes lines tagged [page text] or "(page text)" were read from the page; "(snippet only)" lines are short
+search previews. Base version numbers, dates and claims that something did NOT happen ("no new release",
+"nothing else changed") on page text only. If the notes do not settle it, say the sources did not settle it.
 The whole team shares a budget of {budget.left['search']} web searches and {budget.left['fetch']} page fetches
 and about {int(budget.time_left() // 60)} minutes. If a tool says the budget or time is used up, stop
 researching and finish the report with what you have."""
@@ -349,19 +408,32 @@ researching and finish the report with what you have."""
 
 RESEARCHER_PROMPT = """You are a web researcher. Use web_search with short, specific queries, then call
 fetch_page on the 2 or 3 most relevant results to read what they actually say. Prefer official docs,
-primary sources and recent pages. Run at most 3 searches.
+primary sources, release notes and recent pages. Run at most 3 searches, and read at least one page
+after your second search: searches are refused until you do.
 When a tool says the budget or time is used up, or says it is switched off, call write_file right
 away with what you have. Never finish without writing the notes file.
 
 Save your findings with write_file to the notes path you were given, as bullet points. Each bullet is
 one concrete fact (numbers, dates, names) and ends with its source URL in parentheses. If a fact only
-came from a search snippet and you did not fetch the page, add "(snippet only)". Do not add anything
+came from a page you read, add "(page text)"; if it only came from a search snippet, add "(snippet only)".
+Record version numbers and release dates exactly as the page states them. Do not add anything
 the sources did not say. Reply with one short paragraph: how many findings you saved and where."""
 
-CRITIC_PROMPT = """You are a strict reviewer. Read /draft.md and every file under /notes/ with ls and
-read_file. List every claim in the draft that has no source, cites a URL that is not in the notes, or
-says more than the notes support, and any important finding the draft left out. Reply with a numbered
-list, or the single word APPROVED."""
+def critic_prompt() -> str:
+    return f"""You are a strict reviewer. Today is {dt.date.today().isoformat()}. Read /draft.md and every
+file under /notes/ with ls and read_file (no more than 4 file reads). List every claim in the draft that
+has no source, cites a URL that is not in the notes, or says more than the notes support, and any
+important finding the draft left out.
+Check these hardest, they are where reports go wrong:
+- Claims of absence ("no new version", "no other changes", "nothing else was released"). Reject them
+  unless a [page text] / (page text) note says so directly. Snippet-only notes cannot prove absence.
+- Version numbers and dates. If any note mentions a newer version or a later date than the draft
+  claims is the latest, flag it and quote that note.
+- "Last month" or "recent" claims: check the dates in the notes against today.
+Reply with a numbered list, or the single word APPROVED only if none of these problems remain."""
+
+
+CRITIC_PROMPT = critic_prompt()
 
 
 def _is_final_report(request) -> bool:
@@ -373,16 +445,16 @@ APPROVAL = {"allowed_decisions": ["approve", "edit", "reject"], "when": _is_fina
 
 
 def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_model=None, on_auto_notes=None,
-                     lead_deadline: float | None = None):
+                     lead_deadline: float | None = None, on_auto_read=None):
     web_search, fetch_page = make_tools(budget)
     subagents = [
         {"name": "researcher",
          "description": "Searches the live web, reads the best pages and saves sourced notes to a notes file.",
          "system_prompt": RESEARCHER_PROMPT, "tools": [web_search, fetch_page],
-         "middleware": [SlimTools(budget), AutoNotes(budget, on_auto_notes)]},
+         "middleware": [SlimTools(budget), AutoNotes(budget, on_auto_notes, on_auto_read)]},
         {"name": "critic",
          "description": "Reviews /draft.md against the notes files and lists unsupported claims.",
-         "system_prompt": CRITIC_PROMPT, "tools": [], "middleware": [SlimTools(), CriticNonEmpty()]},
+         "system_prompt": critic_prompt(), "tools": [], "middleware": [SlimTools(), CriticNonEmpty()]},
     ]
     if researcher_model is not None:
         subagents[0]["model"] = researcher_model
@@ -565,9 +637,14 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
                 q.put({"type": "substep", "kind": "researcher", "id": events._card("researcher"),
                        "text": f"Saved notes automatically to {path} ({reason})"})
 
+            def on_auto_read(urls):
+                for u in urls:
+                    q.put({"type": "substep", "kind": "researcher", "id": events._card("researcher"),
+                           "text": f"Read {_clip(u, 140)} (opened by the code, the researcher had read no pages)"})
+
             # Nudge only if there is still room for a report: leave ~45 s before the hard stop.
             agent = build_real_agent(model, budget, researcher_model, critic_model, on_auto_notes,
-                                     lead_deadline=t0 + lim["run_seconds"] - 45)
+                                     lead_deadline=t0 + lim["run_seconds"] - 45, on_auto_read=on_auto_read)
             cfg = {"configurable": {"thread_id": uuid.uuid4().hex}, "callbacks": [events],
                    "recursion_limit": lim["recursion_limit"]}
             out = agent.invoke({"messages": [{"role": "user", "content": question}]}, config=cfg)
@@ -652,6 +729,8 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
            "stats": {"model_calls": events.model_calls, "tool_calls": events.tool_calls,
                      "searches": lim["max_searches"] - budget.left["search"],
                      "fetches": lim["max_fetches"] - budget.left["fetch"],
+                     "pages_read": budget.reads(),
+                     "pages_read_urls": [f["url"] for f in budget.found if f.get("read")],
                      "approvals": len(approvals), "input_tokens": events.usage["input_tokens"],
                      "output_tokens": events.usage["output_tokens"],
                      "seconds": round(time.monotonic() - t0, 1), "model": label or model_label()}}

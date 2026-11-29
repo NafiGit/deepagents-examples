@@ -47,6 +47,13 @@ class RunBudget:
         self.lock = threading.Lock()
         self.found: list[dict] = []  # every search hit and page read, for auto notes and the fallback report
         self.repeats = 0  # refused attempts to re-read a page already read in this run
+        self.read_urls: set[str] = set()  # pages opened in this run, by the tool or by the code
+        # Run 8 lesson: the researcher spent every call on searches and read no pages, so its notes were
+        # snippets only and the report got a version claim wrong. After SEARCHES_BEFORE_READ searches, more
+        # searches are refused until at least MIN_READS pages have actually been read.
+        self.searches_before_read = int(os.environ.get("SEARCHES_BEFORE_READ", "2"))
+        self.min_reads = int(os.environ.get("MIN_READS", "1"))
+        self.searches_done = 0
 
     def exhausted(self) -> bool:
         """True once research should stop: time is up, or no searches and no fetches remain."""
@@ -63,6 +70,21 @@ class RunBudget:
                     return
             self.found.append({"title": title, "url": url, "snippet": snippet, "read": read, "excerpt": excerpt})
 
+    def reads(self) -> int:
+        return sum(1 for f in self.found if f.get("read"))
+
+    def search_blocked(self) -> bool:
+        """True when the next search must wait until a page has been read (and a read is still possible)."""
+        return (self.searches_done >= self.searches_before_read and self.reads() < self.min_reads
+                and self.left["fetch"] > 0 and any(not f.get("read") for f in self.found))
+
+    def read_first_message(self, hint: str = "") -> str:
+        urls = [f["url"] for f in rank_unread(self.found, hint)[:3]]
+        lst = "\n".join(f"- {u}" for u in urls)
+        return ("Search refused: read a page first. You have searched enough without opening anything, and "
+                "search snippets are too short to rely on. Call fetch_page now on the most relevant result, "
+                "for example:\n" + lst)
+
     def time_left(self) -> float:
         return self.deadline - time.monotonic()
 
@@ -71,8 +93,13 @@ class RunBudget:
             if self.time_left() <= 0:
                 return "Time budget used up. Stop researching and call write_file now with what you already have."
             if self.left[kind] <= 0:
+                if kind == "search" and self.left["fetch"] > 0 and any(not f.get("read") for f in self.found):
+                    return ("No search calls left in this run. You still have page reads left: call fetch_page "
+                            "on the most relevant result now, then write your notes.")
                 return f"No {kind} calls left in this run. Use what you already found; if nothing else is left, call write_file now."
             self.left[kind] -= 1
+            if kind == "search":
+                self.searches_done += 1
             return None
 
 
@@ -294,15 +321,94 @@ def page_text(raw: str) -> tuple[str, str]:
     return title, text
 
 
+# ---------------------------------------------------------------- reading pages
+def _words(q: str) -> set[str]:
+    return {w for w in "".join(ch.lower() if ch.isalnum() else " " for ch in q or "").split()
+            if len(w) >= 4 and w not in _STOP}
+
+
+def rank_unread(found: list[dict], hint: str = "") -> list[dict]:
+    """Unread hits, most relevant first: more question words in title/URL/snippet wins; search order breaks ties.
+    Hits that share fewer than 2 question words (or 1, if the question has one) are left out."""
+    words = _words(hint)
+    need = min(2, len(words))
+    scored = []
+    for i, f in enumerate(found):
+        if f.get("read") or not str(f.get("url", "")).startswith("http"):
+            continue
+        hay = (str(f.get("title")) + " " + str(f.get("snippet")) + " " + str(f.get("url"))).lower()
+        score = sum(w in hay for w in words) if words else 0
+        if words and score < need:
+            continue
+        scored.append((-score, i, f))
+    return [f for _, _, f in sorted(scored, key=lambda x: (x[0], x[1]))]
+
+
+def read_page(budget: RunBudget, url: str, spend: bool = True) -> str:
+    """Open one public page, record it on the budget and return text for the model.
+    spend=False is for the code's own fallback reads (see auto_read), which do not use the model's budget."""
+    key = url.strip().rstrip("/")
+    if key in budget.read_urls:
+        with budget.lock:
+            budget.repeats += 1
+        return f"You already read {url} in this run. Use your notes instead of reading it again."
+    if spend:
+        refusal = budget.spend("fetch")
+        if refusal:
+            return refusal
+    budget.read_urls.add(key)
+    try:
+        r = _get(url.strip())
+    except Exception as e:  # noqa: BLE001
+        return f"Could not fetch {url}: {e}"
+    if r.status_code >= 400:
+        return f"Could not fetch {url}: HTTP {r.status_code}"
+    ctype = r.headers.get("content-type", "")
+    if "html" not in ctype and "text" not in ctype:
+        return f"{url} is not a text page ({ctype or 'unknown type'})."
+    title, text = "", r.text
+    if "html" in ctype:
+        try:
+            title, text = page_text(r.text)
+        except Exception:  # noqa: BLE001
+            pass
+    if not text.strip():
+        return f"{url} returned no readable text (it may need JavaScript)."
+    clipped = text[:MAX_CHARS] + ("\n[... clipped]" if len(text) > MAX_CHARS else "")
+    budget.record(title or url, url.strip(), " ".join(text.split())[:300], read=True,
+                  excerpt=" ".join(text.split())[:1200])
+    return f"URL: {r.url}\nTitle: {title}\n\n{clipped}"
+
+
+def auto_read(budget: RunBudget, hint: str, want: int = 2, max_tries: int = 4) -> list[str]:
+    """The code opens the most relevant unread results itself, so notes rest on real page text.
+    Same URL checks and blocked-address rules as fetch_page. Pages are read in parallel (each has a 10 s
+    timeout). Returns the URLs that were read."""
+    need = max(0, want - budget.reads())
+    cands = [f["url"] for f in rank_unread(budget.found, hint)][:max_tries]
+    if need <= 0 or not cands:
+        return []
+    from concurrent.futures import ThreadPoolExecutor
+    before = {f["url"] for f in budget.found if f.get("read")}
+    first = cands[:need]
+    with ThreadPoolExecutor(max_workers=len(first)) as ex:
+        list(ex.map(lambda u: read_page(budget, u, spend=False), first))
+    for u in cands[need:]:  # a page failed (JavaScript-only, blocked, 404): try the next one
+        if budget.reads() >= want:
+            break
+        read_page(budget, u, spend=False)
+    return [f["url"] for f in budget.found if f.get("read") and f["url"] not in before]
+
+
 # ---------------------------------------------------------------- tools
 def make_tools(budget: RunBudget):
     """Build web_search and fetch_page bound to one run's budget."""
-    read_urls: set[str] = set()
-
     @tool
     def web_search(query: str, max_results: int = 5) -> str:
         """Search the live web. Returns up to max_results results, each with a title, URL and snippet.
         Use short, specific queries. Fetch a result with fetch_page before relying on it."""
+        if budget.search_blocked():
+            return budget.read_first_message(query)
         refusal = budget.spend("search")
         if refusal:
             return refusal
@@ -321,35 +427,6 @@ def make_tools(budget: RunBudget):
     def fetch_page(url: str) -> str:
         """Download one public web page and return its readable text (clipped to about 2,000 characters).
         Use it on URLs from web_search results to read what a source actually says."""
-        key = url.strip().rstrip("/")
-        if key in read_urls:
-            with budget.lock:
-                budget.repeats += 1
-            return f"You already read {url} in this run. Use your notes instead of reading it again."
-        refusal = budget.spend("fetch")
-        read_urls.add(key)
-        if refusal:
-            return refusal
-        try:
-            r = _get(url.strip())
-        except Exception as e:  # noqa: BLE001
-            return f"Could not fetch {url}: {e}"
-        if r.status_code >= 400:
-            return f"Could not fetch {url}: HTTP {r.status_code}"
-        ctype = r.headers.get("content-type", "")
-        if "html" not in ctype and "text" not in ctype:
-            return f"{url} is not a text page ({ctype or 'unknown type'})."
-        title, text = "", r.text
-        if "html" in ctype:
-            try:
-                title, text = page_text(r.text)
-            except Exception:  # noqa: BLE001
-                pass
-        if not text.strip():
-            return f"{url} returned no readable text (it may need JavaScript)."
-        clipped = text[:MAX_CHARS] + ("\n[... clipped]" if len(text) > MAX_CHARS else "")
-        budget.record(title or url, url.strip(), " ".join(text.split())[:300], read=True,
-                      excerpt=" ".join(text.split())[:1200])
-        return f"URL: {r.url}\nTitle: {title}\n\n{clipped}"
+        return read_page(budget, url)
 
     return [web_search, fetch_page]

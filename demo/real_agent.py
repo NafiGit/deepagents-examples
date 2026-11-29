@@ -185,6 +185,7 @@ class AutoNotes(AgentMiddleware):
     def __init__(self, budget: RunBudget, notify=None):
         super().__init__()
         self.budget, self.notify = budget, notify
+        self.refusals = 0
 
     @staticmethod
     def _brief(state) -> str:
@@ -244,17 +245,72 @@ class AutoNotes(AgentMiddleware):
         if not research:
             return None
         b = self.budget
-        refused = b.time_left() <= 0 or any(
+        if b.exhausted():
+            return self._finish(state, "search and read budget used up", last.id)
+        refused = any(
             (c.get("name") == "web_search" and b.left["search"] <= 0) or
             (c.get("name") == "fetch_page" and b.left["fetch"] <= 0) for c in research)
-        if b.exhausted() or refused:
-            return self._finish(state, "search and read budget used up", last.id)
+        if refused:
+            # One over-budget call is allowed through (the tool refuses it and points at what is left, e.g.
+            # unused page reads). The second refused call ends the researcher with auto notes.
+            self.refusals += 1
+            if self.refusals >= 2:
+                return self._finish(state, "search and read budget used up", last.id)
         if self.budget.repeats >= 1 and any(
                 c.get("name") == "fetch_page" and any(
                     f.get("read") and f["url"].rstrip("/") == str((c.get("args") or {}).get("url", "")).strip().rstrip("/")
                     for f in self.budget.found) for c in research):
             return self._finish(state, "it kept re-reading the same page", last.id)
         return None
+
+
+NO_FINDINGS = "Critic returned no findings."
+
+
+class CriticNonEmpty(AgentMiddleware):
+    """Free-tier models sometimes end the critic turn with an empty message, which reaches the lead as a
+    blank tool result. Replace an empty final reply with a plain note so the lead can carry on."""
+
+    def after_model(self, state, runtime):
+        msgs = state.get("messages") or []
+        last = msgs[-1] if msgs else None
+        if not isinstance(last, AIMessage) or getattr(last, "tool_calls", None):
+            return None
+        c = last.content
+        text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict))
+        if text.strip():
+            return None
+        return {"messages": [AIMessage(content=NO_FINDINGS, id=last.id)]}
+
+
+LEAD_NUDGE = ("You have not written /final_report.md yet and there is still time. Write /final_report.md now, "
+              "after the approval step, in the format from your instructions, with the numbered Sources list. "
+              "Use the draft, the notes and the critic's review. Do not stop until it is written.")
+
+
+class LeadNudge(AgentMiddleware):
+    """The lead sometimes ends its turn with 'I will now write the final report' without writing it.
+    If it stops without /final_report.md while time remains, push it once to write the report."""
+
+    def __init__(self, deadline: float | None = None):
+        super().__init__()
+        self.deadline = deadline
+        self.nudged = False
+
+    @hook_config(can_jump_to=["model"])
+    def after_model(self, state, runtime):
+        if self.nudged:
+            return None
+        msgs = state.get("messages") or []
+        last = msgs[-1] if msgs else None
+        if not isinstance(last, AIMessage) or getattr(last, "tool_calls", None):
+            return None
+        if "/final_report.md" in (state.get("files") or {}):
+            return None
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            return None
+        self.nudged = True
+        return {"messages": [HumanMessage(content=LEAD_NUDGE)], "jump_to": "model"}
 
 
 def model_label() -> str:
@@ -316,7 +372,8 @@ APPROVAL = {"allowed_decisions": ["approve", "edit", "reject"], "when": _is_fina
             "description": "Review the final report before it is written."}
 
 
-def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_model=None, on_auto_notes=None):
+def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_model=None, on_auto_notes=None,
+                     lead_deadline: float | None = None):
     web_search, fetch_page = make_tools(budget)
     subagents = [
         {"name": "researcher",
@@ -325,7 +382,7 @@ def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_mod
          "middleware": [SlimTools(budget), AutoNotes(budget, on_auto_notes)]},
         {"name": "critic",
          "description": "Reviews /draft.md against the notes files and lists unsupported claims.",
-         "system_prompt": CRITIC_PROMPT, "tools": [], "middleware": [SlimTools()]},
+         "system_prompt": CRITIC_PROMPT, "tools": [], "middleware": [SlimTools(), CriticNonEmpty()]},
     ]
     if researcher_model is not None:
         subagents[0]["model"] = researcher_model
@@ -336,7 +393,8 @@ def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_mod
         system_prompt=main_prompt(budget),
         subagents=subagents,
         # deepagents 0.7.x no longer adds the todo tool by default; the lead needs write_todos.
-        middleware=[TodoListMiddleware(system_prompt=TODO_PROMPT, tool_description=TODO_TOOL_DESC), SlimTools()],
+        middleware=[TodoListMiddleware(system_prompt=TODO_PROMPT, tool_description=TODO_TOOL_DESC), SlimTools(),
+                    LeadNudge(lead_deadline)],
         interrupt_on={"write_file": APPROVAL, "edit_file": APPROVAL},
         checkpointer=InMemorySaver(),
         name=MAIN,
@@ -507,7 +565,9 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
                 q.put({"type": "substep", "kind": "researcher", "id": events._card("researcher"),
                        "text": f"Saved notes automatically to {path} ({reason})"})
 
-            agent = build_real_agent(model, budget, researcher_model, critic_model, on_auto_notes)
+            # Nudge only if there is still room for a report: leave ~45 s before the hard stop.
+            agent = build_real_agent(model, budget, researcher_model, critic_model, on_auto_notes,
+                                     lead_deadline=t0 + lim["run_seconds"] - 45)
             cfg = {"configurable": {"thread_id": uuid.uuid4().hex}, "callbacks": [events],
                    "recursion_limit": lim["recursion_limit"]}
             out = agent.invoke({"messages": [{"role": "user", "content": question}]}, config=cfg)

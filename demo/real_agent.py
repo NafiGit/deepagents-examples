@@ -610,6 +610,110 @@ def _sources(report: str) -> list[str]:
     return seen
 
 
+# Run 9 lesson: the lead wrote "## Sources" as titles only, so the report showed no links even though the
+# notes had every URL. After the report is written, the code attaches URLs from the notes. It never
+# invents one: only URLs that appear in the research notes can be added.
+_STOP = {"the", "and", "for", "with", "that", "this", "from", "not", "are", "was", "page", "text", "same",
+         "showing", "shows", "show", "does", "include", "includes", "source", "sources", "notes", "note", "which",
+         "about", "into", "over", "only", "result", "results", "search", "snippet", "snippets", "opened",
+         "https", "http", "www", "com"}
+_ITEM_RE = re.compile(r"^(\s*(?:\[\d+\]|\d+[.)]|[-*])\s+)(.*\S)\s*$")
+_URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
+
+
+def _words(text: str) -> set[str]:
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", (text or "").lower()):
+        if len(w) > 3 and w.endswith("s"):
+            w = w[:-1]
+        if len(w) >= 3 and w not in _STOP:
+            out.add(w)
+    return out
+
+
+def note_sources(files: dict[str, str], found: list[dict]) -> list[dict]:
+    """Sources the report may cite: URLs written in the research notes, with titles/snippets from the run."""
+    notes = "\n".join(str(v) for k, v in files.items() if k.startswith("/notes/") and v)
+    urls = [u.rstrip(".,;") for u in _URL_RE.findall(notes)]
+    by_url = {f.get("url"): f for f in found}
+    out, seen = [], set()
+    for u in urls:
+        if u in seen:
+            continue
+        seen.add(u)
+        f = by_url.get(u) or {}
+        title = f.get("title") or ""
+        if not title:  # title from the notes line itself: "- [tag] Title: ... (url)"
+            for line in notes.splitlines():
+                if u in line:
+                    m = re.match(r"\s*[-*]\s*(?:\[[^\]]+\]\s*)?([^:]+):", line)
+                    title = m.group(1).strip() if m else ""
+                    break
+        out.append({"url": u, "title": title, "read": bool(f.get("read")),
+                    "body": f"{f.get('snippet') or ''} {f.get('excerpt') or ''}"})
+    return out
+
+
+def _match_source(text: str, cands: list[dict]) -> str | None:
+    """Best note URL for a titles-only source line, or None if nothing matches clearly."""
+    words = _words(text)
+    best, best_score = None, 0.0
+    for c in cands:
+        tw = _words(c["title"])
+        hit = len(words & tw)
+        score = 0.0
+        if tw and hit >= 2 and hit / len(tw) >= 0.5:
+            score = 10 + hit / len(tw)
+        else:
+            body_hit = len(words & _words(c["body"]))
+            if body_hit >= 3:
+                score = body_hit / 10
+        if score and c["read"]:
+            score += 0.05
+        if score > best_score:
+            best, best_score = c["url"], score
+    return best
+
+
+def attach_source_links(report: str, cands: list[dict]) -> tuple[str, int, int]:
+    """Give every Sources item a URL from the notes when one clearly matches, and list pages that were read
+    but not cited. Returns (report, links_added, pages_appended). Lines that match nothing stay as written."""
+    if not report or not cands:
+        return report, 0, 0
+    lines = report.split("\n")
+    start = next((i for i, l in enumerate(lines) if re.match(r"^\s*#{1,6}\s*sources\b", l, re.I)), None)
+    if start is None:
+        lines += ["", "## Sources"]
+        start = len(lines) - 1
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^\s*#{1,6}\s", lines[i])), len(lines))
+    added, cited, last_num = 0, set(), 0
+    for i in range(start + 1, end):
+        m = _ITEM_RE.match(lines[i])
+        if not m:
+            continue
+        n = re.search(r"\d+", m.group(1))
+        if n:
+            last_num = max(last_num, int(n.group()))
+        have = [u.rstrip(".,;") for u in _URL_RE.findall(m.group(2))]
+        if have:
+            cited.update(have)
+            continue
+        url = _match_source(m.group(2), cands)
+        if url:
+            lines[i] = f"{m.group(1)}{m.group(2).rstrip('.')} - {url}"
+            cited.add(url)
+            added += 1
+    extra = []
+    for c in cands:
+        if c["read"] and c["url"] not in cited:
+            last_num += 1
+            extra.append(f"{last_num}. {c['title'] or c['url']} - {c['url']} (page read, not cited above)")
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    lines[end:end] = extra
+    return "\n".join(lines), added, len(extra)
+
+
 def run_stream(question: str, model=None, researcher_model=None, critic_model=None,
                limits: dict | None = None, label: str | None = None) -> Iterator[dict]:
     """Run one real research job and yield page events as it works. Ends with a 'final' event."""
@@ -694,6 +798,10 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
         files["/final_report.md"] = "\n".join(files["/final_report.md"])
     report = files.get("/final_report.md") or ""
     partial = False
+    links_added = pages_appended = 0
+    if report:
+        report, links_added, pages_appended = attach_source_links(report, note_sources(files, budget.found))
+        files["/final_report.md"] = report
     if not report:
         for p in ("/draft.md",) + tuple(k for k in files if k.startswith("/notes/")):
             if files.get(p):
@@ -731,6 +839,7 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
                      "fetches": lim["max_fetches"] - budget.left["fetch"],
                      "pages_read": budget.reads(),
                      "pages_read_urls": [f["url"] for f in budget.found if f.get("read")],
-                     "approvals": len(approvals), "input_tokens": events.usage["input_tokens"],
+                     "approvals": len(approvals), "source_links_added": links_added,
+                     "read_pages_appended": pages_appended, "input_tokens": events.usage["input_tokens"],
                      "output_tokens": events.usage["output_tokens"],
                      "seconds": round(time.monotonic() - t0, 1), "model": label or model_label()}}

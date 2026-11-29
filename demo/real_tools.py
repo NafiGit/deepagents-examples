@@ -341,7 +341,11 @@ def rank_unread(found: list[dict], hint: str = "") -> list[dict]:
         if words and score < need:
             continue
         scored.append((-score, i, f))
-    return [f for _, _, f in sorted(scored, key=lambda x: (x[0], x[1]))]
+    ranked = [f for _, _, f in sorted(scored, key=lambda x: (x[0], x[1]))]
+    if not ranked and words:
+        # Nothing shares enough words with this hint (e.g. a narrow refused query): fall back to search order.
+        ranked = [f for f in found if not f.get("read") and str(f.get("url", "")).startswith("http")]
+    return ranked
 
 
 def read_page(budget: RunBudget, url: str, spend: bool = True) -> str:

@@ -157,6 +157,12 @@ checks["C: researcher's own note kept"] = "v0.6 (snippet only)" in notes
 checks["C: code appended 'Pages read by code' with page text"] = "Pages read by code" in notes and "0.7.11" in notes
 checks["C: 2 pages read"] = fin["stats"]["pages_read"] == 2
 
+# E: refusal still lists URLs when the refused query shares no words with the results (run 9 showed an empty list)
+b = real_tools.RunBudget(searches=3, fetches=3, seconds=30)
+b.record("Releases", REL, "deepagents releases")
+msg = b.read_first_message("totally different words here")
+checks["E: read-first refusal falls back to listing result URLs"] = REL in msg
+
 # D: critic prompt
 cp = real_agent.critic_prompt()
 checks["D: critic checks claims of absence"] = "Claims of absence" in cp and "Snippet-only notes cannot prove absence" in cp

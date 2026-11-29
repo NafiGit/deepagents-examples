@@ -45,19 +45,23 @@ class RunBudget:
         self.left = {"search": searches, "fetch": fetches}
         self.deadline = time.monotonic() + seconds
         self.lock = threading.Lock()
-        self.found: list[dict] = []  # every search hit and page read, for a fallback report
+        self.found: list[dict] = []  # every search hit and page read, for auto notes and the fallback report
+        self.repeats = 0  # refused attempts to re-read a page already read in this run
 
     def exhausted(self) -> bool:
         """True once research should stop: time is up, or no searches and no fetches remain."""
         return self.time_left() <= 0 or (self.left["search"] <= 0 and self.left["fetch"] <= 0)
 
-    def record(self, title: str, url: str, snippet: str, read: bool = False):
+    def record(self, title: str, url: str, snippet: str, read: bool = False, excerpt: str = ""):
         with self.lock:
             for f in self.found:
                 if f["url"] == url:
                     f["read"] = f["read"] or read
+                    if excerpt:
+                        f["excerpt"] = excerpt
+                        f["title"] = f["title"] or title
                     return
-            self.found.append({"title": title, "url": url, "snippet": snippet, "read": read})
+            self.found.append({"title": title, "url": url, "snippet": snippet, "read": read, "excerpt": excerpt})
 
     def time_left(self) -> float:
         return self.deadline - time.monotonic()
@@ -319,6 +323,8 @@ def make_tools(budget: RunBudget):
         Use it on URLs from web_search results to read what a source actually says."""
         key = url.strip().rstrip("/")
         if key in read_urls:
+            with budget.lock:
+                budget.repeats += 1
             return f"You already read {url} in this run. Use your notes instead of reading it again."
         refusal = budget.spend("fetch")
         read_urls.add(key)
@@ -342,7 +348,8 @@ def make_tools(budget: RunBudget):
         if not text.strip():
             return f"{url} returned no readable text (it may need JavaScript)."
         clipped = text[:MAX_CHARS] + ("\n[... clipped]" if len(text) > MAX_CHARS else "")
-        budget.record(title or url, url.strip(), " ".join(text.split())[:300], read=True)
+        budget.record(title or url, url.strip(), " ".join(text.split())[:300], read=True,
+                      excerpt=" ".join(text.split())[:1200])
         return f"URL: {r.url}\nTitle: {title}\n\n{clipped}"
 
     return [web_search, fetch_page]

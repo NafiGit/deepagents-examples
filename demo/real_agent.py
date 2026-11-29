@@ -31,9 +31,12 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from deepagents import create_deep_agent
-from langchain.agents.middleware import AgentMiddleware, TodoListMiddleware
+import re
 
-from real_tools import RunBudget, make_tools
+from langchain.agents.middleware import AgentMiddleware, TodoListMiddleware, hook_config
+from langchain_core.messages import AIMessage, HumanMessage
+
+from real_tools import RunBudget, _relevant, make_tools
 
 MAIN = "research_lead"
 
@@ -141,6 +144,119 @@ class SlimTools(AgentMiddleware):
         return await handler(self._slim(request))
 
 
+def _keep_relevant(text: str, found: list[dict]) -> list[dict]:
+    """Drop hits that share too few words with the brief or question; keep everything if nothing survives."""
+    keep = _relevant(text, [{"title": f.get("title") or "", "snippet": f.get("snippet") or "",
+                             "url": f.get("url") or "", "_f": f} for f in found])
+    return [k["_f"] for k in keep] or list(found)
+
+
+def auto_notes(found: list[dict], brief: str = "") -> str:
+    """Notes built by code from what the researcher already fetched, when the model stops making progress."""
+    items = _keep_relevant(brief, found) if brief else list(found)
+    read = [f for f in items if f.get("read")]
+    rest = [f for f in items if not f.get("read")][:6]
+    lines = ["# Research notes (saved automatically)", "",
+             "The research budget ran out before the researcher wrote its notes, so these were saved from the "
+             "pages it read and the search results it got. Text is quoted from each source, not checked further.", ""]
+    if read:
+        lines.append("## Pages read")
+        for f in read:
+            body = " ".join(str(f.get("excerpt") or f.get("snippet") or "").split())[:900]
+            lines.append(f"- {f.get('title') or f['url']}: {body} ({f['url']})")
+        lines.append("")
+    if rest:
+        lines.append("## Search results not opened (snippet only)")
+        for f in rest:
+            snip = " ".join(str(f.get("snippet") or "").split())[:280]
+            lines.append(f"- {f.get('title') or f['url']}: {snip} ({f['url']}) (snippet only)")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+NOTES_RE = re.compile(r"/notes/[\w.-]+\.md")
+
+
+class AutoNotes(AgentMiddleware):
+    """Researcher guard. Free-tier models often ignore 'budget used up, write your notes' and keep asking for
+    more searches or re-reading the same page, burning the run. So the code takes over: once the budget is
+    spent (or the model re-reads a page twice, or tries to finish without notes), it writes the notes file
+    itself from what was already found and ends the researcher, handing control back to the lead."""
+
+    def __init__(self, budget: RunBudget, notify=None):
+        super().__init__()
+        self.budget, self.notify = budget, notify
+
+    @staticmethod
+    def _brief(state) -> str:
+        for m in state.get("messages") or []:
+            if isinstance(m, HumanMessage):
+                return m.content if isinstance(m.content, str) else str(m.content)
+        return ""
+
+    def _notes_written(self, state, path: str) -> bool:
+        files = state.get("files") or {}
+        return path in files or any(k.startswith("/notes/") for k in files)
+
+    def _finish(self, state, reason: str, replace_id: str | None = None):
+        brief = self._brief(state)
+        m = NOTES_RE.search(brief)
+        path = m.group(0) if m else "/notes/research.md"
+        if not self.budget.found:
+            return None  # nothing to save; let the model answer normally
+        from deepagents.backends.utils import create_file_data
+        body = auto_notes(self.budget.found, brief)
+        n_read = sum(1 for f in self.budget.found if f.get("read"))
+        text = (f"Research stopped ({reason}). Notes were saved automatically to {path} from {n_read} pages read "
+                f"and the search results. Read {path} and continue with the draft.")
+        msg = AIMessage(content=text, id=replace_id) if replace_id else AIMessage(content=text)
+        if self.notify:
+            try:
+                self.notify(path, body, reason)
+            except Exception:  # noqa: BLE001
+                pass
+        return {"messages": [msg], "files": {path: create_file_data(body)}, "jump_to": "end"}
+
+    @hook_config(can_jump_to=["end"])
+    def before_model(self, state, runtime):
+        if self.budget.time_left() <= 0:
+            m = NOTES_RE.search(self._brief(state))
+            if not self._notes_written(state, m.group(0) if m else "/notes/research.md"):
+                return self._finish(state, "research time used up")
+        return None
+
+    @hook_config(can_jump_to=["end"])
+    def after_model(self, state, runtime):
+        msgs = state.get("messages") or []
+        last = msgs[-1] if msgs else None
+        if not isinstance(last, AIMessage):
+            return None
+        calls = getattr(last, "tool_calls", None) or []
+        names = [c.get("name") for c in calls]
+        if any(n == "write_file" for n in names):
+            return None
+        m = NOTES_RE.search(self._brief(state))
+        path = m.group(0) if m else "/notes/research.md"
+        if self._notes_written(state, path):
+            return None
+        if not calls:
+            return self._finish(state, "the researcher stopped without writing notes", last.id)
+        research = [c for c in calls if c.get("name") in ("web_search", "fetch_page")]
+        if not research:
+            return None
+        b = self.budget
+        refused = b.time_left() <= 0 or any(
+            (c.get("name") == "web_search" and b.left["search"] <= 0) or
+            (c.get("name") == "fetch_page" and b.left["fetch"] <= 0) for c in research)
+        if b.exhausted() or refused:
+            return self._finish(state, "search and read budget used up", last.id)
+        if self.budget.repeats >= 1 and any(
+                c.get("name") == "fetch_page" and any(
+                    f.get("read") and f["url"].rstrip("/") == str((c.get("args") or {}).get("url", "")).strip().rstrip("/")
+                    for f in self.budget.found) for c in research):
+            return self._finish(state, "it kept re-reading the same page", last.id)
+        return None
+
+
 def model_label() -> str:
     info = model_info()
     if info is None:
@@ -200,12 +316,13 @@ APPROVAL = {"allowed_decisions": ["approve", "edit", "reject"], "when": _is_fina
             "description": "Review the final report before it is written."}
 
 
-def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_model=None):
+def build_real_agent(model, budget: RunBudget, researcher_model=None, critic_model=None, on_auto_notes=None):
     web_search, fetch_page = make_tools(budget)
     subagents = [
         {"name": "researcher",
          "description": "Searches the live web, reads the best pages and saves sourced notes to a notes file.",
-         "system_prompt": RESEARCHER_PROMPT, "tools": [web_search, fetch_page], "middleware": [SlimTools(budget)]},
+         "system_prompt": RESEARCHER_PROMPT, "tools": [web_search, fetch_page],
+         "middleware": [SlimTools(budget), AutoNotes(budget, on_auto_notes)]},
         {"name": "critic",
          "description": "Reviews /draft.md against the notes files and lists unsupported claims.",
          "system_prompt": CRITIC_PROMPT, "tools": [], "middleware": [SlimTools()]},
@@ -385,7 +502,12 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
 
     def work():
         try:
-            agent = build_real_agent(model, budget, researcher_model, critic_model)
+            def on_auto_notes(path, body, reason):
+                events.files[path] = body
+                q.put({"type": "substep", "kind": "researcher", "id": events._card("researcher"),
+                       "text": f"Saved notes automatically to {path} ({reason})"})
+
+            agent = build_real_agent(model, budget, researcher_model, critic_model, on_auto_notes)
             cfg = {"configurable": {"thread_id": uuid.uuid4().hex}, "callbacks": [events],
                    "recursion_limit": lim["recursion_limit"]}
             out = agent.invoke({"messages": [{"role": "user", "content": question}]}, config=cfg)
@@ -442,8 +564,9 @@ def run_stream(question: str, model=None, researcher_model=None, critic_model=No
                 break
     if not report and budget.found:
         # Nobody wrote notes in time: show what the researcher actually found, clearly unreviewed.
-        read = [f for f in budget.found if f["read"]]
-        rest = [f for f in budget.found if not f["read"]][: max(0, 8 - len(read))]
+        found = _keep_relevant(question, budget.found)
+        read = [f for f in found if f["read"]]
+        rest = [f for f in found if not f["read"]][: max(0, 8 - len(read))]
         lines = ["# Sources found (unfinished run)", "",
                  "The run ended before the team wrote and checked a report. These are the pages the "
                  "researcher found, unreviewed. Pages it opened and read come first.", "", "## Sources"]

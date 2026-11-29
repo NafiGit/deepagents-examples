@@ -100,7 +100,8 @@ On Vercel, add the same variables under Project Settings > Environment Variables
 Safety and cost limits in real mode:
 
 - Questions are capped at 400 characters. Each visitor IP gets 5 runs an hour, with a global cap of 60 an hour. Both counters live in memory, so they are best effort on serverless, where each instance keeps its own count. Set a spending limit with your model provider as well.
-- Each run is capped at 28 model calls, 6 searches and 6 page fetches. After 150 s the tools tell the agent to stop researching and write up. At 230 s the stream ends and the page shows the latest draft.
+- Each run is capped at 28 model calls, 3 searches and 3 page fetches. After 130 s the tools tell the agent to stop researching and write up. At 265 s the stream ends and the page shows the latest draft.
+- Small free-tier models often ignore "budget used up, write your notes" and keep searching. So once the researcher's budget is spent, or it tries to re-read a page twice, or it stops without notes, the code writes the notes file itself from the pages and results it already has and hands control back to the lead (`AutoNotes` in `demo/real_agent.py`, tested offline by `python demo/test_autonotes.py`).
 - There are no shell, code-execution or local-file tools. `fetch_page` only fetches public http(s) addresses. It blocks localhost, private and link-local IPs (re-checked on every redirect), caps downloads at 2 MB and clips the text it returns.
 - Groq's free tier allows 8,000 tokens per minute on `openai/gpt-oss-120b`. One run sends several long prompts, so free-tier runs can be slowed or cut off by rate limits. A paid Developer key (about $0.15 in and $0.60 out per million tokens) avoids that.
 

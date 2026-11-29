@@ -2,106 +2,271 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Deep Agents demo: a research agent, step by step</title>
-<meta name="description" content="Run a LangChain deepagents research agent in your browser and watch its todos, files and subagent calls. Companion demo for the BlogLLM Deep Agents series.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d0d0f">
+<title>Deep Agents demo: watch a research agent work</title>
+<meta name="description" content="Chat with a deepagents research agent and watch it plan, call subagents, pause for approval and write a sourced report. Companion demo for the BlogLLM Deep Agents series.">
 <style>
-  *{box-sizing:border-box}
-  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0c10;color:#e8e6e1;line-height:1.5}
-  main{max-width:960px;margin:0 auto;padding:24px 16px 64px}
-  h1{font-size:1.6rem;margin:0 0 6px}
-  h2{font-size:1.1rem;margin:28px 0 10px;color:#f2c14e}
-  p{margin:6px 0}
-  a{color:#f2c14e}
-  .muted{color:#9a988f;font-size:.92rem}
-  button{background:#f2c14e;color:#111;border:0;border-radius:8px;padding:12px 20px;font-size:1rem;font-weight:600;cursor:pointer;margin-top:14px}
-  button:disabled{opacity:.6;cursor:wait}
-  .q{background:#15171d;border:1px solid #2a2d36;border-radius:8px;padding:12px;margin-top:12px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-  .stat{background:#15171d;border:1px solid #2a2d36;border-radius:8px;padding:10px}
-  .stat b{display:block;font-size:1.3rem;color:#f2c14e}
-  .step{border-left:3px solid #2a2d36;padding:8px 12px;margin:6px 0;background:#121419;border-radius:0 8px 8px 0;overflow-wrap:anywhere}
-  .step.model{border-color:#5b8def}
-  .step.tool{border-color:#f2c14e}
-  .step.task{border-color:#e0679b;background:#1a1218}
-  .step.approval{border-color:#4ccf8a;background:#101a14}
-  .tag{display:inline-block;font-size:.75rem;padding:1px 8px;border-radius:99px;background:#2a2d36;margin-right:6px}
-  .agent-researcher{background:#3b2a52}.agent-critic{background:#52302a}.agent-research_lead{background:#24364f}
-  pre{white-space:pre-wrap;word-break:break-word;background:#0f1115;border:1px solid #23262e;border-radius:6px;padding:8px;margin:6px 0 0;font-size:.82rem;max-height:260px;overflow:auto}
-  ul.todos{list-style:none;padding:0}
-  ul.todos li{padding:6px 10px;background:#15171d;border:1px solid #2a2d36;border-radius:6px;margin:4px 0}
-  details{background:#15171d;border:1px solid #2a2d36;border-radius:8px;padding:8px 12px;margin:6px 0}
-  summary{cursor:pointer;font-weight:600}
+:root{
+  --bg:#0d0d0f; --surface:#17171b; --surface-2:#1f1f25; --line:#2a2a31;
+  --text:#ecebe7; --muted:#9b9a94; --gold:#e8b65a; --gold-soft:rgba(232,182,90,.14);
+  --ok:#7fcf9b; --radius:20px;
+  --safe-b:env(safe-area-inset-bottom,0px); --safe-t:env(safe-area-inset-top,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:hidden}
+button{font:inherit;color:inherit}
+.app{display:flex;flex-direction:column;height:100vh;height:100dvh;max-width:100vw}
+header{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:calc(10px + var(--safe-t)) 16px 10px;
+  border-bottom:1px solid transparent;transition:border-color .2s}
+header.scrolled{border-color:var(--line)}
+.mark{width:28px;height:28px;border-radius:50%;flex:0 0 28px;
+  background:radial-gradient(circle at 35% 35%,#f7d58f 0,#e8b65a 40%,#a8772a 100%);box-shadow:0 0 18px rgba(232,182,90,.35)}
+.brand{font-weight:650;font-size:1rem;letter-spacing:.01em}
+.brand small{display:block;font-weight:400;color:var(--muted);font-size:.78rem;line-height:1.2}
+.spacer{flex:1}
+.icon-btn{min-width:44px;min-height:44px;border-radius:22px;border:1px solid var(--line);background:transparent;
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer;color:var(--muted);text-decoration:none;font-size:.85rem;padding:0 14px}
+.icon-btn:hover{color:var(--text);border-color:#3a3a43}
+main{flex:1 1 auto;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scroll-behavior:smooth}
+.col{width:100%;max-width:760px;margin:0 auto;padding:12px 16px 24px}
+/* welcome */
+.welcome{min-height:100%;display:flex;flex-direction:column;justify-content:center;padding:24px 0 8px;animation:fade .5s ease both}
+.welcome h1{font-size:clamp(1.5rem,6vw,2.1rem);line-height:1.2;margin:14px 0 8px;font-weight:650;letter-spacing:-.01em}
+.welcome h1 span{color:var(--gold)}
+.welcome p{color:var(--muted);margin:0 0 20px;max-width:560px}
+.sugs{display:grid;gap:10px;grid-template-columns:1fr}
+@media(min-width:640px){.sugs{grid-template-columns:1fr 1fr}}
+.sug{min-height:56px;text-align:left;padding:12px 16px;border-radius:16px;background:var(--surface);border:1px solid var(--line);
+  cursor:pointer;transition:transform .15s ease,border-color .15s,background .15s;font-size:.95rem;line-height:1.35;animation:rise .45s ease both}
+.sug:hover{border-color:var(--gold);background:var(--surface-2)}
+.sug:active{transform:scale(.98)}
+.note{font-size:.8rem;color:var(--muted);margin-top:18px}
+.note a{color:var(--gold)}
+/* messages */
+.msg{margin:18px 0;animation:rise .35s ease both}
+.user{display:flex;justify-content:flex-end}
+.bubble{max-width:85%;background:var(--surface-2);border:1px solid var(--line);padding:10px 16px;border-radius:22px 22px 6px 22px;
+  overflow-wrap:anywhere;white-space:pre-wrap}
+.bot{display:flex;gap:12px;align-items:flex-start}
+.bot .mark{width:24px;height:24px;flex-basis:24px;margin-top:4px}
+.bot-body{flex:1;min-width:0}
+.reply{overflow-wrap:anywhere;margin:6px 0 0}
+.reply.fallback{color:var(--text)}
+.stats{color:var(--muted);font-size:.8rem;margin-top:10px}
+/* working chips */
+.work{display:flex;flex-direction:column;gap:8px}
+.work-head{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:.88rem;min-height:28px;border:0;background:transparent;padding:0;text-align:left;width:100%}
+.work-head .spin{width:14px;height:14px;border-radius:50%;border:2px solid var(--gold-soft);border-top-color:var(--gold);animation:spin .8s linear infinite}
+.chips{display:flex;flex-direction:column;gap:8px}
+.work.collapsed .chips{display:none}
+.work-head.done{cursor:pointer;min-height:44px;border:0;background:transparent;padding:0;text-align:left}
+.work-head.done .chev{margin-left:2px}
+.work:not(.collapsed) .work-head.done .chev{transform:rotate(-135deg);margin-top:6px}
+.work-head.done .spin{animation:none;border-color:var(--ok);background:var(--ok);transform:scale(.6)}
+.chip{border:1px solid var(--line);background:var(--surface);border-radius:16px;overflow:hidden;animation:rise .3s ease both}
+.chip>button{width:100%;min-height:48px;display:flex;align-items:center;gap:10px;padding:10px 14px;background:transparent;border:0;cursor:pointer;text-align:left}
+.chip .dot{width:26px;height:26px;flex:0 0 26px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:.72rem;font-weight:700;background:var(--gold-soft);color:var(--gold)}
+.chip.subagent .dot{background:rgba(160,140,255,.14);color:#b9aaff}
+.chip.approval .dot{background:rgba(127,207,155,.14);color:var(--ok)}
+.chip .t{flex:1;min-width:0;font-size:.92rem;line-height:1.3}
+.chip .t small{display:block;color:var(--muted);font-size:.78rem}
+.chev{width:10px;height:10px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg);transition:transform .2s;margin:0 4px 4px}
+.chip.open .chev{transform:rotate(-135deg);margin:4px 4px 0}
+.chip .panel{display:grid;grid-template-rows:0fr;transition:grid-template-rows .25s ease}
+.chip.open .panel{grid-template-rows:1fr}
+.panel>div{overflow:hidden}
+.panel .in{padding:0 14px 14px;font-size:.86rem;color:#cfcdc7}
+.panel pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#111114;border:1px solid var(--line);border-radius:12px;padding:10px 12px;
+  margin:8px 0 0;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;max-height:320px;overflow-y:auto}
+.todo{display:flex;gap:10px;align-items:flex-start;padding:4px 0}
+.box{width:18px;height:18px;flex:0 0 18px;border-radius:6px;border:2px solid var(--line);margin-top:2px}
+.box.completed{background:var(--gold);border-color:var(--gold);box-shadow:inset 0 0 0 3px #17171b}
+.box.in_progress{border-color:var(--gold)}
+.todo.completed span{color:var(--muted);text-decoration:line-through}
+.steps{margin:6px 0 0;padding-left:18px}
+.steps li{margin:2px 0;overflow-wrap:anywhere}
+.label{color:var(--muted);font-size:.78rem;text-transform:uppercase;letter-spacing:.06em;margin-top:10px}
+.report{margin-top:14px}
+.md{font-size:.9rem;color:var(--text);overflow-wrap:anywhere}
+.md h3{font-size:1rem;margin:4px 0 8px}
+.md p{margin:0 0 8px}
+.md a{color:var(--gold);word-break:break-all}
+/* typing */
+.typing{display:inline-flex;gap:5px;padding:12px 0}
+.typing i{width:7px;height:7px;border-radius:50%;background:var(--muted);animation:blink 1.2s infinite ease-in-out}
+.typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+/* composer */
+footer{flex:0 0 auto;padding:8px 12px calc(10px + var(--safe-b));background:linear-gradient(to top,var(--bg) 70%,transparent)}
+.composer{max-width:760px;margin:0 auto;display:flex;align-items:flex-end;gap:8px;background:var(--surface);border:1px solid var(--line);
+  border-radius:28px;padding:6px 6px 6px 18px;transition:border-color .2s,box-shadow .2s}
+.composer:focus-within{border-color:#4a4536;box-shadow:0 0 0 3px var(--gold-soft)}
+textarea{flex:1;min-width:0;resize:none;border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:16px;
+  line-height:1.4;padding:10px 0;max-height:140px;min-height:44px}
+textarea::placeholder{color:#77766f}
+.send{width:44px;height:44px;flex:0 0 44px;border-radius:50%;border:0;background:var(--gold);color:#1a1408;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;transition:transform .15s,opacity .15s}
+.send:disabled{opacity:.35;cursor:default}
+.send:not(:disabled):active{transform:scale(.92)}
+.send svg{width:20px;height:20px}
+.fine{max-width:760px;margin:6px auto 0;text-align:center;color:#6f6e68;font-size:.72rem}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes blink{0%,80%,100%{opacity:.25;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<main>
-  <h1>A deep agent, step by step</h1>
-  <p class="muted">Part 13 of the <a href="https://blogllm.com/series/deep-agents">Deep Agents series on BlogLLM</a>. Code: <a href="https://github.com/NafiGit/deepagents-examples">github.com/NafiGit/deepagents-examples</a>.</p>
-  <p>Press run to watch a research agent built with LangChain's <code>deepagents</code> library. It plans with a todo list, hands the research to a <b>researcher</b> subagent, writes a draft, asks a <b>critic</b> subagent to review it, pauses for approval, then writes the final report.</p>
-  <p class="muted">This demo uses scripted fake models, so it is free and gives the same result every time. The agent code, tools, todos, files, subagents and approval pause are real deepagents code. No LLM is called.</p>
-  <div class="q"><span class="tag">question</span><span id="question">What does a team need to run a deep agent in production?</span></div>
-  <button id="run">Run the agent</button>
-  <div id="out"></div>
-</main>
+<div class="app">
+  <header id="hdr">
+    <div class="mark" aria-hidden="true"></div>
+    <div class="brand">Deep Agents demo<small>scripted model, real agent</small></div>
+    <div class="spacer"></div>
+    <button class="icon-btn" id="newchat" aria-label="New chat" hidden>New</button>
+    <a class="icon-btn" href="https://github.com/NafiGit/deepagents-examples" target="_blank" rel="noopener">Code</a>
+  </header>
+  <main id="scroll">
+    <div class="col" id="thread">
+      <section class="welcome" id="welcome">
+        <div class="mark" aria-hidden="true" style="width:44px;height:44px;flex:0 0 44px"></div>
+        <h1>Watch a <span>deep agent</span> research a question</h1>
+        <p>Pick a question. The agent plans with a todo list, sends a researcher and a critic subagent off in their own context, pauses for approval, then writes a sourced report. Every step shows up as it works.</p>
+        <div class="sugs" id="sugs"></div>
+        <div class="note">Runs LangChain's open-source <code>deepagents</code> with scripted models: the tools, files, subagents and approval pause are real, the model's choices are pre-written. From the <a href="https://blogllm.com/series/deep-agents" target="_blank" rel="noopener">Deep Agents series on BlogLLM</a>.</div>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <div class="composer">
+      <textarea id="input" rows="1" placeholder="Ask about deep agents" aria-label="Message" enterkeyhint="send"></textarea>
+      <button class="send" id="send" aria-label="Send" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+      </button>
+    </div>
+    <div class="fine">Demo answers come from six saved doc summaries, not a live LLM.</div>
+  </footer>
+</div>
 <script>
-const out = document.getElementById('out');
-const btn = document.getElementById('run');
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function fmtInput(inp){
-  if (inp == null) return '';
-  if (typeof inp === 'string') return inp;
-  return Object.entries(inp).map(([k,v]) => k + ': ' + v).join('\n');
-}
-function render(d){
-  const s = d.summary;
-  let h = `<h2>Run summary</h2><div class="grid">
-    <div class="stat"><b>${s.model_calls}</b>model calls</div>
-    <div class="stat"><b>${s.tool_calls}</b>tool calls</div>
-    <div class="stat"><b>${d.steps.filter(e=>e.name==='task').length}</b>subagent calls</div>
-    <div class="stat"><b>${d.approvals.length}</b>approval pause</div>
-    <div class="stat"><b>${s.wall_s}s</b>run time on the server</div></div>`;
-  h += `<h2>Final todo list</h2><ul class="todos">` + d.todos.map(t => `<li>${t.status==='completed'?'[done]':'['+esc(t.status)+']'} ${esc(t.content)}</li>`).join('') + `</ul>`;
-  h += `<h2>Every step</h2><p class="muted">Steps are listed in the order they finished, so a subagent's own steps appear just before the task call that started it.</p>`;
-  let ai = 0;
-  d.steps.forEach((e, i) => {
-    while (ai < d.approvals.length && d.approvals[ai].after_step <= i) {
-      const a = d.approvals[ai++];
-      h += `<div class="step approval"><span class="tag">pause</span><b>Human approval needed</b> before ${esc(a.tool)} ${esc(a.file_path)}: ${esc(a.decision)}<pre>${esc(a.preview)}</pre></div>`;
-    }
-    const agent = esc(e.agent);
-    if (e.kind === 'model') {
-      const calls = (e.tool_calls||[]).length ? 'asks for: ' + e.tool_calls.map(esc).join(', ') : 'replies with text, no tool call';
-      h += `<div class="step model"><span class="tag agent-${agent}">${agent}</span><span class="tag">model</span>${calls}</div>`;
-    } else {
-      const cls = e.name === 'task' ? 'task' : 'tool';
-      const label = e.name === 'task' ? 'subagent call (task)' : esc(e.name);
-      h += `<div class="step ${cls}"><span class="tag agent-${agent}">${agent}</span><span class="tag">tool</span><b>${label}</b> <span class="muted">${esc(e.status)}, ${e.ms} ms</span>`;
-      if (e.input) h += `<pre>${esc(fmtInput(e.input))}</pre>`;
-      if (e.output) h += `<details><summary>result</summary><pre>${esc(e.output)}</pre></details>`;
-      h += `</div>`;
-    }
+const $ = s => document.querySelector(s);
+const thread = $('#thread'), scroller = $('#scroll'), input = $('#input'), sendBtn = $('#send');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let busy = false, suggestions = [];
+
+const FALLBACK_SUGS = [
+  {id:'production', label:'What does a team need to run a deep agent in production?'},
+  {id:'what-is', label:'What is a deep agent, and what does it add to a normal agent loop?'},
+  {id:'rubric', label:'How does RubricMiddleware decide when an agent is done?'},
+  {id:'pricing', label:'How much does Workers AI cost, and what is free each day?'},
+  {id:'tracing', label:'How do I see what each subagent did?'},
+];
+
+function renderSugs(list, el){
+  el.innerHTML = '';
+  list.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.className = 'sug'; b.textContent = s.label; b.style.animationDelay = (i*60)+'ms';
+    b.onclick = () => ask(s.label, s.id);
+    el.appendChild(b);
   });
-  h += `<h2>Files the agent wrote (virtual filesystem)</h2>`;
-  for (const [p, c] of Object.entries(d.files)) h += `<details${p==='/final_report.md'?' open':''}><summary>${esc(p)}</summary><pre>${esc(c)}</pre></details>`;
-  h += `<h2>Final answer</h2><div class="q">${esc(d.final_answer)}</div>`;
-  h += `<p class="muted" style="margin-top:20px">Want a real model? Clone the repo and run <code>python -m research_agent.run --model anthropic:claude-sonnet-4-6</code> in part13 with your own API key.</p>`;
-  out.innerHTML = h;
 }
-btn.onclick = async () => {
-  btn.disabled = true; btn.textContent = 'Running...';
-  out.innerHTML = '<p class="muted">Building the agent and running it on the server...</p>';
+fetch('/api/suggestions').then(r => r.json()).then(d => { suggestions = d.suggestions; renderSugs(suggestions, $('#sugs')); })
+  .catch(() => { suggestions = FALLBACK_SUGS; renderSugs(suggestions, $('#sugs')); });
+
+function toBottom(){ scroller.scrollTop = scroller.scrollHeight; }
+scroller.addEventListener('scroll', () => $('#hdr').classList.toggle('scrolled', scroller.scrollTop > 4));
+
+function autosize(){ input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 140) + 'px'; }
+input.addEventListener('input', () => { autosize(); sendBtn.disabled = busy || !input.value.trim(); });
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); submit(); }
+});
+input.addEventListener('focus', () => setTimeout(toBottom, 250));
+sendBtn.onclick = submit;
+$('#newchat').onclick = () => location.reload();
+
+function submit(){ const t = input.value.trim(); if (!t || busy) return; input.value = ''; autosize(); ask(t, null); }
+
+function mdLite(t){
+  return String(t||'').trim().split('\n').map(l => {
+    if (l.startsWith('# ')) return `<h3>${esc(l.slice(2))}</h3>`;
+    const linked = esc(l).replace(/(https:\/\/[^\s)]+)/g, (m, u) => `<a href="${u}" target="_blank" rel="noopener">${u.replace(/^https:\/\//,'').split('/')[0]}</a>`);
+    return `<p>${linked}</p>`;
+  }).join('');
+}
+function chipEl(c){
+  const letter = {todos:'T', subagent:'S', file:'F', approval:'OK', tool:'#'}[c.kind] || '#';
+  const d = document.createElement('div'); d.className = 'chip ' + c.kind;
+  let inner = '';
+  if (c.kind === 'todos') inner = c.todos.map(t => `<div class="todo ${esc(t.status)}"><div class="box ${esc(t.status)}"></div><span>${esc(t.content)}</span></div>`).join('');
+  else if (c.kind === 'subagent') inner = `<div class="label">Task it was given</div><div>${esc(c.task)}</div><div class="label">What it did</div><ol class="steps">${c.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol><div class="label">What it reported back</div><pre>${esc(c.body)}</pre>`;
+  else if (c.md) inner = `<div class="md">${mdLite(c.body)}</div>`;
+  else inner = c.body ? `<pre>${esc(c.body)}</pre>` : '';
+  d.innerHTML = `<button aria-expanded="false"><span class="dot">${letter}</span><span class="t">${esc(c.title)}${c.meta ? `<small>${esc(c.meta)}</small>` : ''}</span>${inner ? '<span class="chev"></span>' : ''}</button><div class="panel"><div><div class="in">${inner}</div></div></div>`;
+  const b = d.querySelector('button');
+  if (inner) b.onclick = () => { const o = d.classList.toggle('open'); b.setAttribute('aria-expanded', o); };
+  return d;
+}
+
+async function ask(text, scenario){
+  if (busy) return;
+  busy = true; sendBtn.disabled = true;
+  const w = $('#welcome'); if (w) w.remove();
+  $('#newchat').hidden = false;
+  const u = document.createElement('div'); u.className = 'msg user'; u.innerHTML = `<div class="bubble">${esc(text)}</div>`;
+  thread.appendChild(u);
+  const bot = document.createElement('div'); bot.className = 'msg bot';
+  bot.innerHTML = `<div class="mark" aria-hidden="true"></div><div class="bot-body"><div class="typing" aria-label="Thinking"><i></i><i></i><i></i></div></div>`;
+  thread.appendChild(bot); toBottom();
+  const body = bot.querySelector('.bot-body');
+  let data;
   try {
-    const r = await fetch('/api/run', {method: 'POST'});
+    const r = await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({message:text, scenario})});
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
-    document.getElementById('question').textContent = d.question;
-    render(d);
-  } catch (err) {
-    out.innerHTML = '<p>Run failed: ' + esc(err.message) + '. Try again in a few seconds.</p>';
+    data = await r.json();
+  } catch (e) {
+    body.innerHTML = `<p class="reply">That run did not come back (${esc(e.message)}). The server may be waking up, so try again in a few seconds.</p>`;
+    busy = false; sendBtn.disabled = !input.value.trim(); return;
   }
-  btn.disabled = false; btn.textContent = 'Run it again';
-};
+  if (data.type === 'fallback') {
+    await wait(reduce ? 0 : 350);
+    body.innerHTML = `<p class="reply fallback">${esc(data.reply)}</p><div class="sugs" style="margin-top:12px"></div>`;
+    renderSugs(data.suggestions, body.querySelector('.sugs'));
+    toBottom(); busy = false; sendBtn.disabled = !input.value.trim(); return;
+  }
+  body.innerHTML = `<div class="work"><button class="work-head" aria-expanded="true" disabled><span class="spin"></span><span class="wt">Working</span></button><div class="chips"></div></div>`;
+  const work = body.querySelector('.work'), head = body.querySelector('.work-head'), chips = body.querySelector('.chips');
+  if (data.matched_from_text) {
+    const m = document.createElement('div'); m.className = 'stats'; m.style.marginTop = '0';
+    m.textContent = 'Closest scripted question: ' + data.question; work.insertBefore(m, chips);
+  }
+  for (const c of data.chips) {
+    head.querySelector('.wt').textContent = c.title;
+    chips.appendChild(chipEl(c)); toBottom();
+    await wait(reduce ? 0 : (c.kind === 'subagent' ? 650 : 380));
+  }
+  head.classList.add('done');
+  head.querySelector('.wt').textContent = `Worked through ${data.chips.length} steps`;
+  head.insertAdjacentHTML('beforeend', '<span class="chev"></span>');
+  head.disabled = false;
+  head.onclick = () => { const c = work.classList.toggle('collapsed'); head.setAttribute('aria-expanded', !c); };
+  await wait(reduce ? 0 : 300);
+  work.classList.add('collapsed'); head.setAttribute('aria-expanded', 'false');
+  const rep = document.createElement('div');
+  rep.innerHTML = `<p class="reply">${esc(data.reply)}</p>`;
+  const fr = chipEl({kind:'file', title:'Final report', meta:'/final_report.md, approved before writing', body:data.files['/final_report.md'], md:true});
+  fr.classList.add('report', 'open'); fr.querySelector('button').setAttribute('aria-expanded', 'true');
+  rep.appendChild(fr);
+  const st = data.stats;
+  rep.insertAdjacentHTML('beforeend', `<div class="stats">${st.model_calls} model calls, ${st.tool_calls} tool calls, ${st.subagents} subagents, ${st.approvals} approval pause, ${st.seconds}s on the server</div>`);
+  rep.style.animation = 'rise .35s ease both';
+  body.appendChild(rep);
+  scroller.scrollTo({top: Math.max(0, u.offsetTop - 12), behavior: reduce ? 'auto' : 'smooth'});
+  busy = false; sendBtn.disabled = !input.value.trim();
+}
 </script>
 </body>
 </html>

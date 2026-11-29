@@ -62,16 +62,18 @@ On Nov 29, 2026 with the pinned versions and the fake model:
 
 ## Web demo
 
-`demo/` is a small FastAPI app. Press run and it builds the part 13 agent, runs it end to end on the scripted fake models and shows every step: the todo list, each tool call with its input, the researcher and critic subagent calls, the approval pause and the files the agent wrote.
+`demo/` is a small FastAPI app with a phone-first chat page. Tap a suggested question (or type one) and it builds the part 13 agent, runs it end to end and shows the work as collapsible steps above the reply: plan updates, the researcher and critic subagent calls (with what each one did in its own context), the files it read and wrote, the approval pause and the final sourced report.
 
 ```bash
 pip install -r demo/requirements.txt
 uvicorn demo.app:app --port 8000    # from the repo root
 ```
 
+Files: `demo/app.py` (API), `demo/scenarios.py` (the scripted runs), `demo/index.html` (the page), `demo/screenshots/` (phone 390x844 and desktop 1440x900, plus `shoot.py`, the Playwright script that took them).
+
 Limits of the live demo, honestly:
 
-- It uses the scripted fake models, so every run gives the same answer. No LLM is called and there is no way to ask your own question.
+- No LLM is called. The models are scripted, so the demo knows five questions, each backed by the six saved doc summaries in `part13/corpus/`. Typed questions are matched to the closest of the five by keywords; anything else gets a reply listing what it can do. The searches, files, todos, subagents and the approval interrupt are real deepagents code.
 - The approval pause is real, but the demo approves it automatically.
 - Nothing is saved between runs.
 - The gVisor sandbox (part 10) and the MCP server (part 7) are not part of the live demo.
